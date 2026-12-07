@@ -52,7 +52,9 @@ class NadiFirebase {
   }
 
   static Future<LiveSession> _exchange(User? user) async {
-    if (user == null) throw StateError('Login Firebase tidak menghasilkan pengguna.');
+    if (user == null) {
+      throw StateError('Login Firebase tidak menghasilkan pengguna.');
+    }
     await user.reload();
     if (!FirebaseAuth.instance.currentUser!.emailVerified) {
       throw StateError('Verifikasi email lewat tautan Firebase terlebih dahulu.');
@@ -182,7 +184,7 @@ class FirebaseNotificationInbox extends StatelessWidget {
         return ListView.separated(
           padding: const EdgeInsets.all(16),
           itemCount: records.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 8),
+          separatorBuilder: (context, index) => const SizedBox(height: 8),
           itemBuilder: (context, index) {
             final item = records[index].data();
             return Card(
