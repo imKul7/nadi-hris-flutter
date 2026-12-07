@@ -95,6 +95,8 @@ export function makeHandler(db, { firebase = firebaseBridge } = {}){
     try{
       if(req.method==='GET'&&path==='/health')return reply(res,200,{status:'ok',service:'NADI HRIS API',storage:'sqlite'},origin);
       if(req.method==='POST'&&path==='/api/login'){
+        if(process.env.NADI_FIREBASE_PROJECT_ID && process.env.NADI_ALLOW_LEGACY_LOGIN!=='1')
+          throw err(403,'Gunakan Firebase Authentication untuk masuk');
         const ip=req.socket.remoteAddress||'unknown';
         const throttle=attempts.get(ip)||{n:0,at:Date.now()};
         if(Date.now()-throttle.at>15*60_000){throttle.n=0;throttle.at=Date.now();}
