@@ -8,13 +8,22 @@
 
   [![Flutter CI](https://github.com/imKul7/nadi-hris-flutter/actions/workflows/flutter-ci.yml/badge.svg)](https://github.com/imKul7/nadi-hris-flutter/actions/workflows/flutter-ci.yml)
   [![API Tests](https://github.com/imKul7/nadi-hris-flutter/actions/workflows/api-ci.yml/badge.svg)](https://github.com/imKul7/nadi-hris-flutter/actions/workflows/api-ci.yml)
-  ![Status](https://img.shields.io/badge/API-tests%2010%2F10-11866B)
+  ![Status](https://img.shields.io/badge/API-tests-automated-11866B)
   ![Platform](https://img.shields.io/badge/Flutter-Android%20%7C%20Web-245BE8)
 
   <sub>Universitas Esa Unggul · Pemrograman Mobile · Kelompok 6 · 2026/2027</sub>
 </div>
 
 ---
+
+## Pertemuan 10 — Firebase (opsional, belum diaktifkan)
+
+Kode untuk **Firebase Authentication (Google/email/password), verifikasi email, reset password, Firebase Cloud Messaging, serta notifikasi Cloud Firestore** telah ditambahkan sebagai jalur implementasi Tugas Pertemuan 10. Firebase secara sengaja **tidak aktif secara default**, sehingga pengujian SQLite/Flutter lama tetap berfungsi sampai konfigurasi project Firebase disediakan.
+
+- Panduan lengkap: [docs/PERTEMUAN_10_FIREBASE.md](docs/PERTEMUAN_10_FIREBASE.md).
+- Endpoint baru: `POST /api/auth/firebase` memverifikasi ID token Firebase melalui Admin SDK dan memetakan akun yang emailnya sudah terdaftar pada HRIS. `POST /api/me/fcm-token` mendaftarkan token perangkat untuk notifikasi, bukan identitas/role pengguna.
+- Peristiwa persetujuan ditulis oleh backend ke Firestore sebagai notifikasi pengguna dan dikirim melalui FCM bila layanan tersedia. Di Flutter muncul melalui **Profil → Notifikasi Firebase**.
+- Database inti lokal **masih SQLite**. Integrasi Firebase nyata, pengujian Android dan backend 100% **belum terverifikasi**; jangan mencantumkan sebagai hasil implementasi selesai dalam laporan akhir.
 
 ## Gambaran
 

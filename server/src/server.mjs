@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDb, seedDemo, hashToken, verifyPassword, hashPassword, now, ROLES, STATUSES, audit } from './database.mjs';
+import { firebaseBridge } from './firebase_bridge.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const isProd = process.env.NODE_ENV === 'production';
@@ -74,8 +75,15 @@ function originAllowed(origin){
 }
 const queryUser = db => id => db.prepare(`SELECT u.id,u.employee_id,u.name,u.email,u.role,u.department_id,u.avatar_data,d.name department_name
     FROM users u LEFT JOIN departments d ON d.id=u.department_id WHERE u.id=?`).get(id);
-export function makeHandler(db){
+export function makeHandler(db, { firebase = firebaseBridge } = {}){
   const getUser=queryUser(db);
+  async function notifyUser(userId, title, body) {
+    const recipient = db.prepare('SELECT firebase_uid FROM users WHERE id=?').get(userId);
+    if (!recipient?.firebase_uid) return;
+    const tokens = db.prepare('SELECT token FROM fcm_tokens WHERE user_id=? ORDER BY updated_at DESC LIMIT 20').all(userId).map(r => r.token);
+    try { await firebase.publish({ uid: recipient.firebase_uid, title, body, tokens }); }
+    catch (e) { console.warn('Firebase notification unavailable:', e.message); }
+  }
   const attempts=new Map();
   return async (req,res)=>{
     const origin=originAllowed(req.headers.origin);
@@ -87,6 +95,8 @@ export function makeHandler(db){
     try{
       if(req.method==='GET'&&path==='/health')return reply(res,200,{status:'ok',service:'NADI HRIS API',storage:'sqlite'},origin);
       if(req.method==='POST'&&path==='/api/login'){
+        if(process.env.NADI_FIREBASE_PROJECT_ID && process.env.NADI_ALLOW_LEGACY_LOGIN!=='1')
+          throw err(403,'Gunakan Firebase Authentication untuk masuk');
         const ip=req.socket.remoteAddress||'unknown';
         const throttle=attempts.get(ip)||{n:0,at:Date.now()};
         if(Date.now()-throttle.at>15*60_000){throttle.n=0;throttle.at=Date.now();}
@@ -104,6 +114,32 @@ export function makeHandler(db){
         audit(db,u.id,'login','session');
         return reply(res,200,{token,expires_at:expires,user:safeUser(getUser(u.id))},origin);
       }
+      if(path==='/api/auth/firebase'&&req.method==='POST'){
+        const b=await bodyJson(req);
+        if(!validateStr(b.id_token,100,10000))throw err(422,'Firebase ID token diperlukan');
+        let verified;
+        try { verified=await firebase.verifyIdToken(b.id_token); }
+        catch(e) {
+          if(e.status===503)throw e;
+          throw err(401,'Firebase ID token ditolak atau kedaluwarsa');
+        }
+        if(!verified?.uid || !verified?.email || verified.email_verified!==true)
+          throw err(403,'Email Firebase harus diverifikasi');
+        const email=verified.email.trim().toLowerCase();
+        const account=db.prepare('SELECT * FROM users WHERE email=? AND active=1').get(email);
+        if(!account)throw err(403,'Email belum terdaftar di HRIS. Hubungi HRD untuk aktivasi akun');
+        if(account.firebase_uid && account.firebase_uid!==verified.uid)
+          throw err(403,'Akun HRIS sudah ditautkan ke identitas Firebase lain');
+        const claimed=db.prepare('SELECT id FROM users WHERE firebase_uid=?').get(verified.uid);
+        if(claimed && claimed.id!==account.id)throw err(403,'Identitas Firebase sudah digunakan');
+        if(!account.firebase_uid)db.prepare('UPDATE users SET firebase_uid=? WHERE id=?').run(verified.uid,account.id);
+        const token=randomBytes(32).toString('hex');
+        const expires=new Date(Date.now()+12*3600_000).toISOString();
+        db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)')
+          .run(hashToken(token),account.id,expires,now());
+        audit(db,account.id,'login_firebase','session');
+        return reply(res,200,{token,expires_at:expires,user:safeUser(getUser(account.id))},origin);
+      }
       if(!path.startsWith('/api/'))throw err(404,'Endpoint tidak ditemukan');
       const u=withUser(db,req), method=req.method;
       if(path==='/api/logout'&&method==='POST'){
@@ -111,6 +147,16 @@ export function makeHandler(db){
         return reply(res,200,{ok:true},origin);
       }
       if(path==='/api/me'&&method==='GET')return reply(res,200,{user:safeUser(getUser(u.id))},origin);
+      if(path==='/api/me/fcm-token'&&method==='POST'){
+        if(!u.firebase_uid)throw err(403,'Login Firebase diperlukan untuk notifikasi push');
+        const b=await bodyJson(req);
+        if(!validateStr(b.token,32,4096))throw err(422,'FCM token tidak valid');
+        const hashed=hashToken(b.token);
+        db.prepare('INSERT INTO fcm_tokens(token_hash,user_id,token,updated_at) VALUES(?,?,?,?) ON CONFLICT(token_hash) DO UPDATE SET user_id=excluded.user_id,token=excluded.token,updated_at=excluded.updated_at')
+          .run(hashed,u.id,b.token,now());
+        return reply(res,200,{ok:true},origin);
+      }
+
       if(path==='/api/me/avatar'&&method==='PATCH'){
         const b=await bodyJson(req);
         if(!Object.hasOwn(b,'avatar_data'))throw err(422,'Foto profil wajib diberikan atau dihapus dengan null');
@@ -220,6 +266,10 @@ export function makeHandler(db){
           audit(db,u.id,approval[2],'request',rid,{new_status:status});
           db.exec('COMMIT');
         } catch(e) {db.exec('ROLLBACK');throw e;}
+        await notifyUser(row.user_id, 'Status pengajuan NADI HRIS',
+          approval[2]==='reject' ? 'Pengajuan Anda ditolak' :
+            status==='disetujui' ? 'Pengajuan Anda disetujui' :
+              'Pengajuan Anda diteruskan ke tahap persetujuan berikutnya');
         return reply(res,200,{request:joinRequests(db,'WHERE r.id=?',[rid])[0]},origin);
       }
       if(path==='/api/schedules'&&method==='GET'){
@@ -269,11 +319,11 @@ export function makeHandler(db){
     }catch(e){const status=e.status||500;if(status>=500)console.error('API internal error:',e);reply(res,status,{error:status>=500?'Kesalahan server internal':e.message},origin);}
   };
 }
-export function start({port=Number(process.env.NADI_PORT||3000),dbFile=process.env.NADI_DB_PATH||resolve(ROOT,'data/nadi.sqlite')}={}) {
+export function start({port=Number(process.env.NADI_PORT||3000),dbFile=process.env.NADI_DB_PATH||resolve(ROOT,'data/nadi.sqlite'),firebase=firebaseBridge}={}) {
   if(isProd && process.env.NADI_DEMO_SEED==='1')throw new Error('Demo seeding dilarang pada production');
   const db=createDb(dbFile);
   if(!isProd && process.env.NADI_DEMO_SEED!=='0') seedDemo(db);
-  const server=http.createServer(makeHandler(db));
+  const server=http.createServer(makeHandler(db,{firebase}));
   const host=process.env.NADI_HOST||'127.0.0.1';
   return new Promise(resolveStart=>server.listen(port,host,()=>resolveStart({server,db,host,port:server.address().port})));
 }

@@ -3,6 +3,7 @@ import 'package:geolocator/geolocator.dart';
 import 'api.dart';
 import '../profile/photo.dart';
 import '../profile/details.dart';
+import '../firebase/nadi_firebase.dart';
 
 class _C {
   static const navy=Color(0xFF12283F);
@@ -34,7 +35,7 @@ class _LiveAppState extends State<LiveApp> {
       _Requests(session:s,onCreate:()=>changeTab(2),revision:revision),
       _Apply(session:s,onSuccess:()=>changeTab(1)),
       _Schedule(session:s,revision:revision),
-      _Profile(session:s,onLogout:() async {try{await s.api.call('POST','/api/logout',token:s.token);}catch(_){ }widget.onLogout();}),
+      _Profile(session:s,onLogout:() async {try{await s.api.call('POST','/api/logout',token:s.token);}catch(_){ }await NadiFirebase.logout();widget.onLogout();}),
     ];
     const labels=['Beranda','Riwayat','Pengajuan','Jadwal','Profil'];
     const icons=[Icons.home_outlined,Icons.history_rounded,Icons.description_outlined,Icons.calendar_month_outlined,Icons.person_outline];
@@ -771,6 +772,22 @@ class _ProfileState extends State<_Profile> {
             children: [profileHelpContent()],
           ),
         ),
+        if (NadiFirebase.initialized) ...[
+          const SizedBox(height: 10),
+          _Action(
+            Icons.notifications_active_outlined,
+            'Notifikasi Firebase',
+            'Buka kotak masuk Firestore akun ini',
+            () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => Scaffold(
+                  appBar: AppBar(title: const Text('Notifikasi Firebase')),
+                  body: const FirebaseNotificationInbox(),
+                ),
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 26),
         _UI.bigButton(
           'Keluar',

@@ -7,6 +7,17 @@ import {start} from '../src/server.mjs';
 import {assessGeofence,distanceMeters} from '../src/server.mjs';
 
 let server,db,url,dir;
+const firebaseEvents=[];
+const fakeFirebase={
+  async verifyIdToken(token){
+    if(token==='D'.repeat(128))return {uid:'test-raka',email:'raka@nadi.test',email_verified:true};
+    if(token==='E'.repeat(128))return {uid:'test-unknown',email:'unknown@example.test',email_verified:true};
+    if(token==='F'.repeat(128))return {uid:'test-unverified',email:'raka@nadi.test',email_verified:false};
+    if(token==='G'.repeat(128))return {uid:'test-other',email:'raka@nadi.test',email_verified:true};
+    throw new Error('Invalid Firebase ID token');
+  },
+  async publish(event){firebaseEvents.push(event);}
+};
 const pw=process.env.NADI_SEED_PASSWORD||'NadiDemo!2026';
 const json=async(r)=>({...await r.json(),status:r.status});
 async function request(method,path,token,body){return json(await fetch(url+path,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined}));}
@@ -14,7 +25,7 @@ async function login(email){const r=await request('POST','/api/login',null,{emai
 
 test.before(async()=>{
   dir=mkdtempSync(join(tmpdir(),'nadi-test-'));
-  const s=await start({port:0,dbFile:join(dir,'nadi.sqlite')});server=s.server;db=s.db;url='http://127.0.0.1:'+s.port;
+  const s=await start({port:0,dbFile:join(dir,'nadi.sqlite'),firebase:fakeFirebase});server=s.server;db=s.db;url='http://127.0.0.1:'+s.port;
 });
 test.after(async()=>{await new Promise(done=>server.close(done));db.close();rmSync(dir,{recursive:true,force:true});});
 
@@ -114,4 +125,41 @@ test('account password update requires old password, keeps current session',asyn
   assert.equal((await request('GET','/api/me',token)).status,200);
   assert.equal((await request('POST','/api/login',null,{email:'fajar@nadi.test',password:pw})).status,401);
   assert.equal((await request('POST','/api/login',null,{email:'fajar@nadi.test',password:'NewSecurePass!2026'})).status,200);
+});
+
+test('Firebase login maps verified email to existing HRIS role',async()=>{
+  const signed=await request('POST','/api/auth/firebase',null,{id_token:'D'.repeat(128)});
+  assert.equal(signed.status,200,signed.error);
+  assert.equal(signed.user.role,'karyawan');
+  const me=await request('GET','/api/me',signed.token);
+  assert.equal(me.user.employee_id,'EMP-00042');
+});
+
+test('Firebase login refuses missing, unverified, unknown and mismatched identities',async()=>{
+  assert.equal((await request('POST','/api/auth/firebase',null,{id_token:'X'.repeat(128)})).status,401);
+  assert.equal((await request('POST','/api/auth/firebase',null,{id_token:'E'.repeat(128)})).status,403);
+  assert.equal((await request('POST','/api/auth/firebase',null,{id_token:'F'.repeat(128)})).status,403);
+  assert.equal((await request('POST','/api/auth/firebase',null,{id_token:'G'.repeat(128)})).status,403);
+});
+
+test('Approval writes notification for Firebase-linked employee',async()=>{
+  const employee=await request('POST','/api/auth/firebase',null,{id_token:'D'.repeat(128)});
+  const manager=await login('maya@nadi.test');
+  const head=await login('dimas@nadi.test');
+  const created=await request('POST','/api/requests',employee.token,{kind:'izin',start_date:'2027-04-04',end_date:'2027-04-04',reason:'Keperluan keluarga'});
+  assert.equal(created.status,201,created.error);
+  const id=created.request.id;
+  assert.equal((await request('POST',`/api/requests/${id}/approve`,manager,{})).status,200);
+  assert.equal((await request('POST',`/api/requests/${id}/approve`,head,{})).status,200);
+  assert.ok(firebaseEvents.some(e=>e.uid==='test-raka'&&e.title.includes('NADI')));
+});
+
+test('FCM device registration requires authentication and verified Firebase link',async()=>{
+  const device='nadi-fcm-device-'.repeat(20);
+  assert.equal((await request('POST','/api/me/fcm-token',null,{token:device})).status,401);
+  const signed=await request('POST','/api/auth/firebase',null,{id_token:'D'.repeat(128)});
+  assert.equal((await request('POST','/api/me/fcm-token',signed.token,{token:'short'})).status,422);
+  assert.equal((await request('POST','/api/me/fcm-token',signed.token,{token:device})).status,200);
+  const saved=db.prepare('SELECT COUNT(*) AS n FROM fcm_tokens WHERE user_id=?').get(signed.user.id);
+  assert.equal(saved.n,1);
 });

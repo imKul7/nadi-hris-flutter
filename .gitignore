@@ -34,3 +34,9 @@ node_modules/
 *.pfx
 *.pem
 *.key
+
+# Firebase project-local setup (keep private config out of repository)
+firebase.local.json
+firebase.*.local.json
+android/app/google-services.json
+**/*service-account*.json
