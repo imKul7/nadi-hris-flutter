@@ -141,3 +141,15 @@ test('Firebase login refuses missing, unverified, unknown and mismatched identit
   assert.equal((await request('POST','/api/auth/firebase',null,{id_token:'F'.repeat(128)})).status,403);
   assert.equal((await request('POST','/api/auth/firebase',null,{id_token:'G'.repeat(128)})).status,403);
 });
+
+test('Approval writes notification for Firebase-linked employee',async()=>{
+  const employee=await request('POST','/api/auth/firebase',null,{id_token:'D'.repeat(128)});
+  const manager=await login('maya@nadi.test');
+  const head=await login('dimas@nadi.test');
+  const created=await request('POST','/api/requests',employee.token,{kind:'izin',start_date:'2027-04-04',end_date:'2027-04-04',reason:'Keperluan keluarga'});
+  assert.equal(created.status,201,created.error);
+  const id=created.request.id;
+  assert.equal((await request('POST',`/api/requests/${id}/approve`,manager,{})).status,200);
+  assert.equal((await request('POST',`/api/requests/${id}/approve`,head,{})).status,200);
+  assert.ok(firebaseEvents.some(e=>e.uid==='test-raka'&&e.title.includes('NADI')));
+});
