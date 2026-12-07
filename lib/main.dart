@@ -1,10 +1,15 @@
 import 'live/api.dart';
 import 'live/live_app.dart';
+import 'firebase/nadi_firebase.dart';
 import 'profile/photo.dart';
 import 'profile/details.dart';
 import 'package:flutter/material.dart';
 
-void main() => runApp(const NadiApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await NadiFirebase.initialize();
+  runApp(const NadiApp());
+}
 
 // NADI HRIS: pratinjau UI berbasis data demo dan mode terhubung ke API lokal.
 // Seluruh data di pratinjau merupakan simulasi, bukan transaksi backend.
@@ -334,7 +339,9 @@ class _LoginScreenState extends State<LoginScreen> {
 
     setState(() => submitting = true);
     try {
-      final session = await NadiApi().login(email.text.trim(), password.text);
+      final session = NadiFirebase.enabled
+          ? await NadiFirebase.loginEmail(email.text.trim(), password.text)
+          : await NadiApi().login(email.text.trim(), password.text);
       if (mounted) {
         widget.onConnected(session);
       }
@@ -346,6 +353,49 @@ class _LoginScreenState extends State<LoginScreen> {
       if (mounted) {
         setState(() => submitting = false);
       }
+    }
+  }
+
+  Future<void> _handleGoogleLogin() async {
+    if (submitting) return;
+    setState(() => submitting = true);
+    try {
+      final session = await NadiFirebase.loginGoogle();
+      if (mounted) widget.onConnected(session);
+    } catch (error) {
+      if (mounted) UI.notice(context, error.toString());
+    } finally {
+      if (mounted) setState(() => submitting = false);
+    }
+  }
+
+  Future<void> _register() async {
+    if (submitting) return;
+    if (email.text.trim().isEmpty || password.text.length < 6) {
+      UI.notice(context, 'Isi email dan password minimal 6 karakter.');
+      return;
+    }
+    setState(() => submitting = true);
+    try {
+      await NadiFirebase.registerEmail(email.text.trim(), password.text);
+      if (mounted) UI.notice(context, 'Akun Firebase dibuat. Verifikasi email, lalu minta HRD mengaktifkan akun HRIS.');
+    } catch (error) {
+      if (mounted) UI.notice(context, error.toString());
+    } finally {
+      if (mounted) setState(() => submitting = false);
+    }
+  }
+
+  Future<void> _resetPassword() async {
+    if (email.text.trim().isEmpty) {
+      UI.notice(context, 'Isi email terlebih dahulu.');
+      return;
+    }
+    try {
+      await NadiFirebase.resetPassword(email.text.trim());
+      if (mounted) UI.notice(context, 'Jika email terdaftar, tautan pemulihan telah dikirim.');
+    } catch (error) {
+      if (mounted) UI.notice(context, error.toString());
     }
   }
 
@@ -646,10 +696,10 @@ class _LoginScreenState extends State<LoginScreen> {
             Align(
               alignment: Alignment.centerRight,
               child: TextButton(
-                onPressed: () => UI.notice(
-                  context,
-                  'Pemulihan kata sandi belum tersedia. Hubungi administrator.',
-                ),
+                onPressed: NadiFirebase.enabled && serverMode
+                    ? _resetPassword
+                    : () => UI.notice(context,
+                        'Aktifkan mode Firebase untuk pemulihan password email.'),
                 child: const Text(
                   'Lupa kata sandi?',
                   style: TextStyle(
@@ -765,11 +815,29 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
               ),
             ),
+            if (serverMode && NadiFirebase.enabled) ...[
+              const SizedBox(height: 13),
+              OutlinedButton.icon(
+                key: const Key('firebase_google_login'),
+                onPressed: submitting ? null : _handleGoogleLogin,
+                icon: const Icon(Icons.account_circle_outlined),
+                label: const Text('Masuk dengan Google'),
+              ),
+              const SizedBox(height: 8),
+              Center(
+                child: TextButton(
+                  onPressed: submitting ? null : _register,
+                  child: const Text('Daftar akun Firebase (perlu aktivasi HRD)'),
+                ),
+              ),
+            ],
             const SizedBox(height: 22),
             Center(
               child: Text(
                 serverMode
-                    ? 'Server memakai autentikasi role asli. IP server: lihat README.'
+                    ? (NadiFirebase.enabled
+                        ? 'Firebase Auth aktif · role ditentukan oleh HRIS.'
+                        : 'Server lokal memakai akun HRIS. Aktifkan Firebase untuk login Google.')
                     : 'Mode ini khusus pratinjau visual tanpa backend.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(
