@@ -46,9 +46,11 @@ class NadiFirebase {
   }
 
   static void requireReady() {
-    if (!initialized) throw StateError(
-      'Firebase belum aktif. Aktifkan konfigurasi project Firebase pada aplikasi.',
-    );
+    if (!initialized) {
+      throw StateError(
+        'Firebase belum aktif. Aktifkan konfigurasi project Firebase pada aplikasi.',
+      );
+    }
   }
 
   static Future<LiveSession> _exchange(User? user) async {
