@@ -80,6 +80,16 @@ export function createDb(file = process.env.NADI_DB_PATH || resolve('data/nadi.s
   // Safe, additive migration for databases created before optional profile photos.
   const cols = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
   if (!cols.includes('avatar_data')) db.exec('ALTER TABLE users ADD COLUMN avatar_data TEXT');
+  if (!cols.includes('firebase_uid')) db.exec('ALTER TABLE users ADD COLUMN firebase_uid TEXT');
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_users_firebase_uid ON users(firebase_uid);
+    CREATE TABLE IF NOT EXISTS fcm_tokens (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS ix_fcm_tokens_user ON fcm_tokens(user_id);`);
+
   return db;
 }
 export function seedDemo(db) {
