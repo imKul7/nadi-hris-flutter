@@ -8,7 +8,7 @@
 
   [![Flutter CI](https://github.com/imKul7/nadi-hris-flutter/actions/workflows/flutter-ci.yml/badge.svg)](https://github.com/imKul7/nadi-hris-flutter/actions/workflows/flutter-ci.yml)
   [![API Tests](https://github.com/imKul7/nadi-hris-flutter/actions/workflows/api-ci.yml/badge.svg)](https://github.com/imKul7/nadi-hris-flutter/actions/workflows/api-ci.yml)
-  ![Status](https://img.shields.io/badge/API-tests%2010%2F10-11866B)
+  ![Status](https://img.shields.io/badge/API-tests-automated-11866B)
   ![Platform](https://img.shields.io/badge/Flutter-Android%20%7C%20Web-245BE8)
 
   <sub>Universitas Esa Unggul · Pemrograman Mobile · Kelompok 6 · 2026/2027</sub>
