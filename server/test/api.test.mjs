@@ -8,7 +8,16 @@ import {assessGeofence,distanceMeters} from '../src/server.mjs';
 
 let server,db,url,dir;
 const firebaseEvents=[];
-const fakeFirebase={verifyIdToken:async()=>({uid:'test-raka',email:'raka@nadi.test',email_verified:true}),publish:async event=>firebaseEvents.push(event)};
+const fakeFirebase={
+  async verifyIdToken(token){
+    if(token==='D'.repeat(128))return {uid:'test-raka',email:'raka@nadi.test',email_verified:true};
+    if(token==='E'.repeat(128))return {uid:'test-unknown',email:'unknown@example.test',email_verified:true};
+    if(token==='F'.repeat(128))return {uid:'test-unverified',email:'raka@nadi.test',email_verified:false};
+    if(token==='G'.repeat(128))return {uid:'test-other',email:'raka@nadi.test',email_verified:true};
+    throw new Error('Invalid Firebase ID token');
+  },
+  async publish(event){firebaseEvents.push(event);}
+};
 const pw=process.env.NADI_SEED_PASSWORD||'NadiDemo!2026';
 const json=async(r)=>({...await r.json(),status:r.status});
 async function request(method,path,token,body){return json(await fetch(url+path,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined}));}
@@ -124,4 +133,11 @@ test('Firebase login maps verified email to existing HRIS role',async()=>{
   assert.equal(signed.user.role,'karyawan');
   const me=await request('GET','/api/me',signed.token);
   assert.equal(me.user.employee_id,'EMP-00042');
+});
+
+test('Firebase login refuses missing, unverified, unknown and mismatched identities',async()=>{
+  assert.equal((await request('POST','/api/auth/firebase',null,{id_token:'X'.repeat(128)})).status,401);
+  assert.equal((await request('POST','/api/auth/firebase',null,{id_token:'E'.repeat(128)})).status,403);
+  assert.equal((await request('POST','/api/auth/firebase',null,{id_token:'F'.repeat(128)})).status,403);
+  assert.equal((await request('POST','/api/auth/firebase',null,{id_token:'G'.repeat(128)})).status,403);
 });
