@@ -153,3 +153,13 @@ test('Approval writes notification for Firebase-linked employee',async()=>{
   assert.equal((await request('POST',`/api/requests/${id}/approve`,head,{})).status,200);
   assert.ok(firebaseEvents.some(e=>e.uid==='test-raka'&&e.title.includes('NADI')));
 });
+
+test('FCM device registration requires authentication and verified Firebase link',async()=>{
+  const device='nadi-fcm-device-'.repeat(20);
+  assert.equal((await request('POST','/api/me/fcm-token',null,{token:device})).status,401);
+  const signed=await request('POST','/api/auth/firebase',null,{id_token:'D'.repeat(128)});
+  assert.equal((await request('POST','/api/me/fcm-token',signed.token,{token:'short'})).status,422);
+  assert.equal((await request('POST','/api/me/fcm-token',signed.token,{token:device})).status,200);
+  const saved=db.prepare('SELECT COUNT(*) AS n FROM fcm_tokens WHERE user_id=?').get(signed.user.id);
+  assert.equal(saved.n,1);
+});
