@@ -317,11 +317,11 @@ export function makeHandler(db, { firebase = firebaseBridge } = {}){
     }catch(e){const status=e.status||500;if(status>=500)console.error('API internal error:',e);reply(res,status,{error:status>=500?'Kesalahan server internal':e.message},origin);}
   };
 }
-export function start({port=Number(process.env.NADI_PORT||3000),dbFile=process.env.NADI_DB_PATH||resolve(ROOT,'data/nadi.sqlite')}={}) {
+export function start({port=Number(process.env.NADI_PORT||3000),dbFile=process.env.NADI_DB_PATH||resolve(ROOT,'data/nadi.sqlite'),firebase=firebaseBridge}={}) {
   if(isProd && process.env.NADI_DEMO_SEED==='1')throw new Error('Demo seeding dilarang pada production');
   const db=createDb(dbFile);
   if(!isProd && process.env.NADI_DEMO_SEED!=='0') seedDemo(db);
-  const server=http.createServer(makeHandler(db));
+  const server=http.createServer(makeHandler(db,{firebase}));
   const host=process.env.NADI_HOST||'127.0.0.1';
   return new Promise(resolveStart=>server.listen(port,host,()=>resolveStart({server,db,host,port:server.address().port})));
 }
