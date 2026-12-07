@@ -16,6 +16,15 @@
 
 ---
 
+## Pertemuan 10 — Firebase (opsional, belum diaktifkan)
+
+Kode untuk **Firebase Authentication (Google/email/password), verifikasi email, reset password, Firebase Cloud Messaging, serta notifikasi Cloud Firestore** telah ditambahkan sebagai jalur implementasi Tugas Pertemuan 10. Firebase secara sengaja **tidak aktif secara default**, sehingga pengujian SQLite/Flutter lama tetap berfungsi sampai konfigurasi project Firebase disediakan.
+
+- Panduan lengkap: [docs/PERTEMUAN_10_FIREBASE.md](docs/PERTEMUAN_10_FIREBASE.md).
+- Endpoint baru: `POST /api/auth/firebase` memverifikasi ID token Firebase melalui Admin SDK dan memetakan akun yang emailnya sudah terdaftar pada HRIS. `POST /api/me/fcm-token` mendaftarkan token perangkat untuk notifikasi, bukan identitas/role pengguna.
+- Peristiwa persetujuan ditulis oleh backend ke Firestore sebagai notifikasi pengguna dan dikirim melalui FCM bila layanan tersedia. Di Flutter muncul melalui **Profil → Notifikasi Firebase**.
+- Database inti lokal **masih SQLite**. Integrasi Firebase nyata, pengujian Android dan backend 100% **belum terverifikasi**; jangan mencantumkan sebagai hasil implementasi selesai dalam laporan akhir.
+
 ## Gambaran
 
 **NADI HRIS** adalah implementasi proyek kelompok Workforce Time & Attendance. Desain antarmuka mengacu pada **sembilan layar orisinal Pertemuan 6** (frame 390×844, navy `#12283F`, royal blue `#245BE8`, red `#E34E54`, background `#F6F8FC`). Aplikasi dibuat memakai **widget Flutter**; desain SVG tidak digunakan sebagai pengganti UI.
