@@ -58,10 +58,14 @@ class NadiFirebase {
       throw StateError('Login Firebase tidak menghasilkan pengguna.');
     }
     await user.reload();
-    if (!FirebaseAuth.instance.currentUser!.emailVerified) {
+    final refreshed = FirebaseAuth.instance.currentUser;
+    if (refreshed == null) {
+      throw StateError('Sesi Firebase tidak tersedia setelah penyegaran.');
+    }
+    if (!refreshed.emailVerified) {
       throw StateError('Verifikasi email lewat tautan Firebase terlebih dahulu.');
     }
-    final idToken = await FirebaseAuth.instance.currentUser!.getIdToken(true);
+    final idToken = await refreshed.getIdToken(true);
     if (idToken == null || idToken.isEmpty) {
       throw StateError('Firebase ID token tidak tersedia.');
     }
@@ -145,6 +149,17 @@ class NadiFirebase {
     }
   }
 
+  static StreamSubscription<RemoteMessage>? listenForegroundMessages(
+    void Function(String title, String body) onMessage,
+  ) {
+    if (!initialized || kIsWeb) return null;
+    return FirebaseMessaging.onMessage.listen((message) {
+      final title = message.notification?.title ?? 'Notifikasi NADI HRIS';
+      final body = message.notification?.body ?? '';
+      onMessage(title, body);
+    });
+  }
+
   static Future<void> logout() async {
     if (initialized) await FirebaseAuth.instance.signOut();
   }
@@ -189,12 +204,58 @@ class FirebaseNotificationInbox extends StatelessWidget {
           separatorBuilder: (context, index) => const SizedBox(height: 8),
           itemBuilder: (context, index) {
             final item = records[index].data();
+            final createdRaw = (item['created_at'] ?? '').toString();
+            String formattedTime = '';
+            if (createdRaw.isNotEmpty) {
+              try {
+                final dt = DateTime.parse(createdRaw).toLocal();
+                formattedTime =
+                    '${dt.day.toString().padLeft(2, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.year} '
+                    '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+              } catch (_) {}
+            }
+            final unread = item['is_read'] != true;
             return Card(
               child: ListTile(
                 leading: const Icon(Icons.notifications_outlined,
                     color: Color(0xFF245BE8)),
-                title: Text((item['title'] ?? 'Notifikasi').toString()),
-                subtitle: Text((item['body'] ?? '').toString()),
+                title: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        (item['title'] ?? 'Notifikasi').toString(),
+                        style: TextStyle(
+                          fontWeight: unread ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    if (unread)
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFF245BE8),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                  ],
+                ),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text((item['body'] ?? '').toString()),
+                    if (formattedTime.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        formattedTime,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Color(0xFF71849A),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             );
           },

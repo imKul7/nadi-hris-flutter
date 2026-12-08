@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'api.dart';
@@ -25,6 +26,21 @@ class LiveApp extends StatefulWidget {
 class _LiveAppState extends State<LiveApp> {
   int tab=0;
   int revision=0;
+  StreamSubscription<dynamic>? _fcmSub;
+  @override
+  void initState() {
+    super.initState();
+    _fcmSub = NadiFirebase.listenForegroundMessages((title, body) {
+      if (!mounted) return;
+      _UI.toast(context, body.isEmpty ? title : '$title — $body');
+      refresh();
+    });
+  }
+  @override
+  void dispose() {
+    _fcmSub?.cancel();
+    super.dispose();
+  }
   void refresh(){if(mounted)setState(()=>revision++);}
   void changeTab(int index){setState(()=>tab=index);}
   void go(Widget page){Navigator.of(context).push(MaterialPageRoute(builder:(_)=>page)).then((_)=>refresh());}
@@ -152,9 +168,13 @@ class _DashboardState extends State<_Dashboard>{
         ])),const SizedBox(height:22),
       _UI.title('Ringkasan kerja',size:17),const SizedBox(height:12),
       Row(children:[_UI.stat('Presensi hari ini', '${stats['attendance_today']??0}',color:_C.blue),
-        const SizedBox(width:10),_UI.stat('Pengajuan menunggu','${stats['pending_requests']??0}',color:_C.red)]),
+        const SizedBox(width:10),_UI.stat(
+          ['manajer','kepala_departemen'].contains(s.role)?'Perlu persetujuan':'Pengajuan saya',
+          '${['manajer','kepala_departemen'].contains(s.role)?(stats['pending_approvals']??stats['pending_requests']??0):(stats['my_pending_requests']??stats['pending_requests']??0)}',
+          color:_C.red)]),
       const SizedBox(height:22),_UI.title('Aksi cepat',size:17),const SizedBox(height:10),
-      _Action(Icons.add_circle_outline,'Buat pengajuan','Cuti, izin, sakit, dan lembur',()=>widget.onTab(2)),
+      _Action(Icons.history_toggle_off,'Riwayat presensi','Catatan check-in & check-out dari database',()=>widget.onOpen(_AttendanceHistory(session:s))),
+      const SizedBox(height:10),_Action(Icons.add_circle_outline,'Buat pengajuan','Cuti, izin, sakit, dan lembur',()=>widget.onTab(2)),
       if(['manajer','kepala_departemen','hrd'].contains(s.role)) ...[
         const SizedBox(height:10),_Action(Icons.fact_check_outlined,'Pusat persetujuan','Keputusan sesuai tingkat otorisasi',
           ()=>widget.onOpen(_Approvals(session:s))),
@@ -245,9 +265,56 @@ class _AttendanceState extends State<_Attendance>{
         _UI.bigButton(busy?'Memproses...':'Periksa GPS perangkat',busy?null:gps,icon:Icons.gps_fixed),
         const SizedBox(height:10),_UI.bigButton('Check-in',busy||!allowed||attendance!=null?null:()=>action('check-in'),icon:Icons.login),
         const SizedBox(height:10),_UI.bigButton('Check-out',busy||!allowed||attendance==null||attendance!['check_out_at']!=null?null:()=>action('check-out'),icon:Icons.logout,bg:_C.navy),
-        const SizedBox(height:15),_UI.text('Zona kantor contoh belum diverifikasi untuk pemakaian nyata. Akurasi GPS tidak membuktikan anti-spoofing.',size:11,color:_C.grey),
+        const SizedBox(height:10),TextButton.icon(onPressed:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>_AttendanceHistory(session:widget.session))),icon:const Icon(Icons.history_rounded),label:const Text('Lihat riwayat presensi')),
+        const SizedBox(height:10),_UI.text('Zona kantor contoh belum diverifikasi untuk pemakaian nyata. Akurasi GPS tidak membuktikan anti-spoofing.',size:11,color:_C.grey),
       ]));
   }
+}
+
+class _AttendanceHistory extends StatefulWidget{
+  final LiveSession session;
+  const _AttendanceHistory({required this.session});
+  @override State<_AttendanceHistory> createState()=>_AttendanceHistoryState();
+}
+class _AttendanceHistoryState extends State<_AttendanceHistory>{
+  int v=0;
+  Future<Map<String,dynamic>> load()=>widget.session.api.call('GET','/api/attendance',token:widget.session.token);
+  @override Widget build(BuildContext context)=>Scaffold(
+    backgroundColor:_C.canvas,
+    appBar:AppBar(title:const Text('Riwayat presensi'),backgroundColor:_C.canvas),
+    body:_Load(get:load,revision:v,builder:(d){
+      final rows=_rows(d['attendance']);
+      return _Page(title:'Catatan kehadiran',caption:'Data presensi tersimpan di database',children:[
+        _UI.panel(Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          _UI.chip('RIWAYAT PRESENSI',bg:const Color(0xFFDEE9FF)),
+          const SizedBox(height:12),_UI.title('${rows.length} hari tercatat',size:20),
+          const SizedBox(height:5),_UI.text('Menampilkan hingga 60 catatan terakhir',size:12,color:_C.grey),
+        ])),
+        const SizedBox(height:17),
+        if(rows.isEmpty)_UI.panel(_UI.text('Belum ada riwayat presensi tercatat.',color:_C.grey))
+        else ...rows.map((r){
+          final checkedOut=r['check_out_at']!=null;
+          return Padding(padding:const EdgeInsets.only(bottom:10),child:_UI.panel(Column(
+            crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Row(children:[
+                Expanded(child:_UI.text(r['work_date'].toString(),weight:FontWeight.w800)),
+                _UI.chip(checkedOut?'Lengkap':'Belum check-out',
+                  bg:checkedOut?const Color(0xFFE4F5EE):const Color(0xFFFFF2D9),
+                  fg:checkedOut?_C.green:_C.amber),
+              ]),
+              const SizedBox(height:9),
+              Row(children:[
+                Expanded(child:_UI.text('Masuk: ${_time(r['check_in_at'] as String?)}',size:12,color:_C.navy)),
+                Expanded(child:_UI.text('Pulang: ${_time(r['check_out_at'] as String?)}',size:12,color:_C.navy)),
+              ]),
+              const SizedBox(height:5),
+              _UI.text('Akurasi GPS masuk: ±${((r['check_in_accuracy'] as num?)??0).toStringAsFixed(0)} m',size:11,color:_C.grey),
+            ])));
+        }),
+        TextButton.icon(onPressed:()=>setState(()=>v++),icon:const Icon(Icons.refresh),label:const Text('Segarkan riwayat')),
+      ]);
+    }),
+  );
 }
 
 class _Apply extends StatefulWidget {
@@ -319,6 +386,11 @@ class _RequestsState extends State<_Requests>{String filter='Semua';int version=
           _UI.chip(_UI.statusText(r['status'].toString()),fg:_UI.statusColor(r['status'].toString()),bg:_UI.statusColor(r['status'].toString()).withValues(alpha:.10))]),
           const SizedBox(height:8),_UI.text('${r['start_date']} s.d. ${r['end_date']}',size:12,color:_C.grey),
           const SizedBox(height:8),_UI.text(r['reason'].toString(),size:12),
+          if((r['latest_note']??'').toString().trim().isNotEmpty)...[
+            const SizedBox(height:8),
+            Container(width:double.infinity,padding:const EdgeInsets.all(10),decoration:BoxDecoration(color:_C.canvas,borderRadius:BorderRadius.circular(10),border:Border.all(color:_C.line)),
+              child:_UI.text('Catatan reviewer: ${r['latest_note']}',size:11,color:_C.navy)),
+          ],
         ])))),
       const SizedBox(height:14),_UI.bigButton('Buat pengajuan baru',widget.onCreate,icon:Icons.add_rounded),
       TextButton(onPressed:()=>setState(()=>version++),child:const Text('Segarkan daftar')),
@@ -357,8 +429,35 @@ class _Approvals extends StatefulWidget{
 class _ApprovalsState extends State<_Approvals>{int v=0;bool busy=false;
   Future<Map<String,dynamic>> load()=>widget.session.api.call('GET','/api/approvals',token:widget.session.token);
   Future<void> decide(int id,bool approve)async{
+    final noteController=TextEditingController();
+    final confirmed=await showDialog<bool>(
+      context:context,
+      builder:(ctx)=>AlertDialog(
+        title:Text(approve?'Setujui pengajuan?':'Tolak pengajuan?'),
+        content:TextField(
+          controller:noteController,
+          maxLines:3,
+          maxLength:500,
+          decoration:const InputDecoration(
+            labelText:'Catatan (opsional)',
+            hintText:'Tambahkan catatan keputusan jika perlu',
+          ),
+        ),
+        actions:[
+          TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Batal')),
+          FilledButton(
+            style:FilledButton.styleFrom(backgroundColor:approve?_C.blue:_C.red),
+            onPressed:()=>Navigator.pop(ctx,true),
+            child:Text(approve?'Setujui':'Tolak'),
+          ),
+        ],
+      ),
+    );
+    final note=noteController.text.trim();
+    noteController.dispose();
+    if(confirmed!=true||!mounted)return;
     setState(()=>busy=true);
-    try{await widget.session.api.call('POST','/api/requests/$id/${approve?'approve':'reject'}',token:widget.session.token,body:{'note':''});
+    try{await widget.session.api.call('POST','/api/requests/$id/${approve?'approve':'reject'}',token:widget.session.token,body:{'note':note});
       if(mounted){_UI.toast(context,approve?'Disetujui untuk tahap ini':'Pengajuan ditolak');setState(()=>v++);}}
     catch(e){if(mounted)_UI.toast(context,e.toString());}
     finally{if(mounted)setState(()=>busy=false);}
@@ -423,6 +522,27 @@ class _NewStaff extends StatefulWidget{
 class _NewStaffState extends State<_NewStaff>{
   final id=TextEditingController(),name=TextEditingController(),email=TextEditingController(),pass=TextEditingController();
   String role='karyawan';int dept=1;bool busy=false;
+  List<Map<String,dynamic>> departments=const [
+    {'id':1,'name':'Quality Control'},{'id':2,'name':'Production'},
+    {'id':3,'name':'Finance'},{'id':4,'name':'Human Resources'},
+  ];
+  @override
+  void initState(){
+    super.initState();
+    _loadDepartments();
+  }
+  Future<void> _loadDepartments()async{
+    try{
+      final d=await widget.session.api.call('GET','/api/departments',token:widget.session.token);
+      final list=_rows(d['departments']);
+      if(mounted&&list.isNotEmpty){
+        setState((){
+          departments=list;
+          if(!departments.any((item)=>item['id']==dept))dept=departments.first['id'] as int;
+        });
+      }
+    }catch(_){}
+  }
   @override void dispose(){id.dispose();name.dispose();email.dispose();pass.dispose();super.dispose();}
   Future<void> save()async{setState(()=>busy=true);try{
     await widget.session.api.call('POST','/api/staff',token:widget.session.token,body:{'employee_id':id.text,
@@ -435,9 +555,8 @@ class _NewStaffState extends State<_NewStaff>{
         TextField(controller:pair.$1,obscureText:identical(pair.$1,pass),decoration:InputDecoration(labelText:pair.$2)),const SizedBox(height:9)],
       DropdownButtonFormField<String>(initialValue:role,items:['karyawan','manajer','kepala_departemen','hrd']
         .map((r)=>DropdownMenuItem(value:r,child:Text(_roleName(r)))).toList(),onChanged:(r)=>setState(()=>role=r??role)),
-      const SizedBox(height:10),DropdownButtonFormField<int>(initialValue:dept,items:const [
-        DropdownMenuItem(value:1,child:Text('Quality Control')),DropdownMenuItem(value:2,child:Text('Production')),
-        DropdownMenuItem(value:3,child:Text('Finance')),DropdownMenuItem(value:4,child:Text('Human Resources'))],
+      const SizedBox(height:10),DropdownButtonFormField<int>(initialValue:dept,items:departments
+        .map((d)=>DropdownMenuItem(value:d['id'] as int,child:Text(d['name'].toString()))).toList(),
         onChanged:(v)=>setState(()=>dept=v??dept)),
     ]))),actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Batal')),
       FilledButton(onPressed:busy?null:save,child:const Text('Simpan'))]);
