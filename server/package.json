@@ -11,9 +11,10 @@
     "start": "node src/server.mjs",
     "dev": "node --watch src/server.mjs",
     "test": "node --test test/*.test.mjs",
-    "check": "node --check src/server.mjs && node --check src/database.mjs"
+    "check": "node --check src/server.mjs && node --check src/database.mjs && node --check src/firebase_bridge.mjs"
   },
   "dependencies": {
-    "firebase-admin": "^13.6.0"
+    "firebase-admin": "^13.6.0",
+    "mysql2": "^3.26.1"
   }
 }

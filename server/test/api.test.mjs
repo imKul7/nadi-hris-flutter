@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {start} from '../src/server.mjs';
-import {assessGeofence,distanceMeters} from '../src/server.mjs';
+import {start,assessGeofence,distanceMeters} from '../src/server.mjs';
+import {resolveDbDriver,getMysqlConfig} from '../src/database.mjs';
 
 let server,db,url,dir;
 const firebaseEvents=[];
@@ -27,7 +27,7 @@ test.before(async()=>{
   dir=mkdtempSync(join(tmpdir(),'nadi-test-'));
   const s=await start({port:0,dbFile:join(dir,'nadi.sqlite'),firebase:fakeFirebase});server=s.server;db=s.db;url='http://127.0.0.1:'+s.port;
 });
-test.after(async()=>{await new Promise(done=>server.close(done));db.close();rmSync(dir,{recursive:true,force:true});});
+test.after(async()=>{await new Promise(done=>server.close(done));await db.close();rmSync(dir,{recursive:true,force:true});});
 
 test('service health and protected endpoints',async()=>{
  assert.equal((await request('GET','/health')).status,200);
@@ -160,6 +160,40 @@ test('FCM device registration requires authentication and verified Firebase link
   const signed=await request('POST','/api/auth/firebase',null,{id_token:'D'.repeat(128)});
   assert.equal((await request('POST','/api/me/fcm-token',signed.token,{token:'short'})).status,422);
   assert.equal((await request('POST','/api/me/fcm-token',signed.token,{token:device})).status,200);
-  const saved=db.prepare('SELECT COUNT(*) AS n FROM fcm_tokens WHERE user_id=?').get(signed.user.id);
-  assert.equal(saved.n,1);
+  const saved=await db.get('SELECT COUNT(*) AS n FROM fcm_tokens WHERE user_id=?',[signed.user.id]);
+  assert.equal(Number(saved.n),1);
+});
+
+test('departments endpoint, attendance history, and approval notes work dynamically',async()=>{
+  const employee=await login('raka@nadi.test');
+  const manager=await login('maya@nadi.test');
+  assert.equal((await request('GET','/api/departments')).status,401);
+  const deps=await request('GET','/api/departments',employee);
+  assert.equal(deps.status,200);
+  assert.ok(deps.departments.length>=4);
+  const history=await request('GET','/api/attendance',employee);
+  assert.equal(history.status,200);
+  assert.ok(Array.isArray(history.attendance));
+  assert.ok(history.attendance.length>=1);
+  const created=await request('POST','/api/requests',employee,{kind:'sakit',start_date:'2027-05-01',end_date:'2027-05-01',reason:'Demam tinggi dan perlu istirahat'});
+  assert.equal(created.status,201);
+  const dashEmp=await request('GET','/api/dashboard',employee);
+  assert.ok(dashEmp.stats.my_pending_requests>=1);
+  const dashMgr=await request('GET','/api/dashboard',manager);
+  assert.ok(dashMgr.stats.pending_approvals>=1);
+  const rejected=await request('POST',`/api/requests/${created.request.id}/reject`,manager,{note:'Lampirkan surat dokter saat masuk'});
+  assert.equal(rejected.status,200);
+  assert.equal(rejected.request.status,'ditolak');
+  assert.equal(rejected.request.latest_note,'Lampirkan surat dokter saat masuk');
+});
+
+test('database driver selector supports sqlite and mysql configuration safely',()=>{
+  assert.equal(resolveDbDriver('sqlite'),'sqlite');
+  assert.equal(resolveDbDriver('mysql'),'mysql');
+  assert.throws(()=>resolveDbDriver('postgres'));
+  const cfg=getMysqlConfig({url:'mysql://nadi_user:secret@127.0.0.1:3306/nadi_hris'});
+  assert.equal(cfg.host,'127.0.0.1');
+  assert.equal(cfg.port,3306);
+  assert.equal(cfg.user,'nadi_user');
+  assert.equal(cfg.database,'nadi_hris');
 });
