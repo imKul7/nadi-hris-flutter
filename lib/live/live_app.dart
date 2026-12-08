@@ -220,8 +220,16 @@ class _AttendanceState extends State<_Attendance>{
       var perm=await Geolocator.checkPermission();
       if(perm==LocationPermission.denied)perm=await Geolocator.requestPermission();
       if(perm==LocationPermission.denied||perm==LocationPermission.deniedForever)throw Exception('Izin lokasi belum diberikan');
-      final p=await Geolocator.getCurrentPosition(locationSettings:const LocationSettings(accuracy:LocationAccuracy.high,timeLimit:Duration(seconds:20)));
-      if(mounted)setState((){position=p;message='Lokasi GPS diperbarui. Akurasi ±${p.accuracy.toStringAsFixed(0)} m.';});
+      Position? p;
+      try {
+        p=await Geolocator.getCurrentPosition(locationSettings:const LocationSettings(accuracy:LocationAccuracy.high,timeLimit:Duration(seconds:20)));
+      } on TimeoutException {
+        p=await Geolocator.getLastKnownPosition();
+        if (p==null) {
+          throw Exception('Waktu tunggu GPS habis. Pastikan layanan lokasi aktif atau kirim ulang koordinat GPS.');
+        }
+      }
+      if(mounted)setState((){position=p;message='Lokasi GPS diperbarui. Akurasi ±${p!.accuracy.toStringAsFixed(0)} m.';});
     }catch(e){if(mounted)setState(()=>message=e.toString());}
     finally{if(mounted)setState(()=>busy=false);}
   }

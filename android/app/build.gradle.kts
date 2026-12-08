@@ -17,7 +17,7 @@ android {
 
     defaultConfig {
         applicationId = "com.imkul7.nadihris"
-        minSdk = 23 // Firebase Authentication requires Android API 23+
+        minSdk = flutter.minSdkVersion // Firebase Authentication requires Android API 23+
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
