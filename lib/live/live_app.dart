@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'api.dart';
@@ -239,7 +240,7 @@ class _AttendanceState extends State<_Attendance>{
     try{
       await readOffice();
       if(!mounted)return;
-      if(!await Geolocator.isLocationServiceEnabled())throw Exception('Layanan lokasi HP belum aktif');
+      if(!await Geolocator.isLocationServiceEnabled())throw Exception('Layanan lokasi perangkat belum aktif');
       var perm=await Geolocator.checkPermission();
       if(perm==LocationPermission.denied)perm=await Geolocator.requestPermission();
       if(perm==LocationPermission.denied||perm==LocationPermission.deniedForever)throw Exception('Izin lokasi belum diberikan');
@@ -247,6 +248,7 @@ class _AttendanceState extends State<_Attendance>{
       try {
         p=await Geolocator.getCurrentPosition(locationSettings:const LocationSettings(accuracy:LocationAccuracy.high,timeLimit:Duration(seconds:20)));
       } on TimeoutException {
+        if(kIsWeb)throw Exception('Lokasi belum ditemukan. Izinkan lokasi di browser dan Windows lalu coba lagi.');
         p=await Geolocator.getLastKnownPosition();
         if (p==null) {
           throw Exception('Waktu tunggu GPS habis. Pastikan layanan lokasi aktif atau kirim ulang koordinat GPS.');

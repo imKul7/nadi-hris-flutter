@@ -329,7 +329,7 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() => submitting = true);
     try {
       final result = await NadiApi().call('GET', '/health').timeout(const Duration(seconds: 6),
-        onTimeout: () => throw ApiException('Waktu koneksi habis. Periksa kabel USB atau jaringan server.', 0));
+        onTimeout: () => throw ApiException('Waktu koneksi habis. Periksa server dan jaringan.', 0));
       if (!mounted) return;
       final ok = result['status'] == 'ok' && result['service'] == 'NADI HRIS API';
       UI.notice(context, ok
@@ -337,7 +337,7 @@ class _LoginScreenState extends State<LoginScreen> {
         : 'Alamat ini tidak menunjuk ke API NADI.');
     } catch (_) {
       if (mounted) {
-        UI.notice(context, 'Server ${NadiApi.defaultUrl} belum terjangkau. Cek server dan koneksi HP.');
+        UI.notice(context, 'Server ${NadiApi.defaultUrl} belum terjangkau. Cek terminal server.');
       }
     } finally {
       if (mounted) setState(() => submitting = false);
@@ -863,6 +863,8 @@ class _LoginScreenState extends State<LoginScreen> {
                 serverMode
                     ? (NadiFirebase.enabled
                         ? 'Firebase Auth aktif · role ditentukan oleh HRIS.'
+                        : const bool.fromEnvironment('NADI_LAPTOP')
+                        ? 'Demo laptop · SQLite lokal · Akun HRIS'
                         : (const bool.fromEnvironment('NADI_CLASSROOM')
                             ? 'Demo kelas · SQLite via USB · Akun HRIS'
                             : 'Server lokal memakai akun HRIS. Aktifkan Firebase untuk login Google.'))
