@@ -1,0 +1,35 @@
+name: Android classroom APK
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/demo-usb.mjs'
+      - '.github/workflows/classroom-apk.yml'
+      - 'android/app/build.gradle.kts'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.0'
+          channel: stable
+          cache: true
+      - run: node scripts/demo-usb.mjs --build-only
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NADI-HRIS-Kelas
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7

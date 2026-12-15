@@ -863,7 +863,9 @@ class _LoginScreenState extends State<LoginScreen> {
                 serverMode
                     ? (NadiFirebase.enabled
                         ? 'Firebase Auth aktif · role ditentukan oleh HRIS.'
-                        : 'Server lokal memakai akun HRIS. Aktifkan Firebase untuk login Google.')
+                        : (const bool.fromEnvironment('NADI_CLASSROOM')
+                            ? 'Demo kelas · SQLite via USB · Akun HRIS'
+                            : 'Server lokal memakai akun HRIS. Aktifkan Firebase untuk login Google.'))
                     : 'Mode ini khusus pratinjau visual tanpa backend.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(

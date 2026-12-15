@@ -669,6 +669,34 @@ class _OfficeAdminState extends State<_OfficeAdmin>{
   Future<Map<String,dynamic>> load()async{final d=await widget.session.api.call('GET','/api/office',token:widget.session.token);
     if(!ready&&mounted){final x=_cast(d['office']);name.text=x['name'].toString();lat.text=x['latitude'].toString();
       lon.text=x['longitude'].toString();radius.text=x['radius_m'].toString();ready=true;}return d;}
+  Future<void> locate() async {
+    if (busy) return;
+    setState(() => busy=true);
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) throw Exception('Aktifkan GPS perangkat.');
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) permission = await Geolocator.requestPermission();
+      if (permission != LocationPermission.always && permission != LocationPermission.whileInUse) {
+        throw Exception('Izinkan lokasi untuk mengisi koordinat.');
+      }
+      final fix = await Geolocator.getCurrentPosition(locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.high, timeLimit: Duration(seconds:20)));
+      if (!mounted) return;
+      if (fix.accuracy > 100 || DateTime.now().difference(fix.timestamp).abs() > const Duration(minutes:2)) {
+        _UI.toast(context,'Lokasi belum cukup akurat atau sudah kedaluwarsa. Coba lagi di area terbuka.');
+        return;
+      }
+      lat.text=fix.latitude.toStringAsFixed(6);
+      lon.text=fix.longitude.toStringAsFixed(6);
+      _UI.toast(context,'Koordinat terisi (±${fix.accuracy.round()} m). Periksa lalu simpan untuk menerapkan.');
+    } on TimeoutException {
+      if (mounted) _UI.toast(context,'GPS belum merespons. Coba lagi di area terbuka.');
+    } catch (e) {
+      if (mounted) _UI.toast(context,e.toString());
+    } finally {
+      if (mounted) setState(() => busy=false);
+    }
+  }
   Future<void> save()async{
     if(busy)return;
     final parsedLat=double.tryParse(lat.text.trim().replaceAll(',', '.'));
@@ -685,9 +713,12 @@ class _OfficeAdminState extends State<_OfficeAdmin>{
     }catch(e){if(mounted)_UI.toast(context,e.toString());}finally{if(mounted)setState(()=>busy=false);}}
   @override Widget build(BuildContext context)=>Scaffold(backgroundColor:_C.canvas,appBar:AppBar(title:const Text('Zona Geofencing'),backgroundColor:_C.canvas),
     body:_Load(get:load,builder:(_)=>_Page(title:'Lokasi kantor',caption:'Radius 30–5.000 meter. Gunakan titik lokasi pengujian yang disetujui.',children:[
+      OutlinedButton.icon(onPressed:busy?null:locate,icon:const Icon(Icons.my_location),
+        label:const Text('Isi titik dari GPS perangkat')),
+      const SizedBox(height:12),
       for(final p in [(name,'Nama kantor'),(lat,'Latitude'),(lon,'Longitude'),(radius,'Radius (meter)')])...[
         TextField(controller:p.$1,decoration:InputDecoration(labelText:p.$2)),const SizedBox(height:13)],
-      _UI.bigButton(busy?'Menyimpan...':'Simpan konfigurasi',busy?null:save),const SizedBox(height:15),
+      _UI.bigButton(busy?'Memproses...':'Simpan konfigurasi',busy?null:save),const SizedBox(height:15),
       _UI.text('PERINGATAN: koordinat awal adalah titik contoh studi kasus. Ganti dengan titik kantor yang terverifikasi sebelum penggunaan nyata.',size:11,color:_C.red)])));
 }
 class _ShiftAdmin extends StatefulWidget{final LiveSession session;const _ShiftAdmin({required this.session});@override State<_ShiftAdmin> createState()=>_ShiftAdminState();}
@@ -1106,13 +1137,13 @@ class _MasterPageState extends State<_MasterPage> {
           _UI.bigButton('Tambah $label', () => edit(), icon: Icons.add),
           for (final row in rows)
             Padding(padding: const EdgeInsets.only(top: 10), child: _UI.panel(
-              ListTile(
+              Material(type: MaterialType.transparency, child: ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: _UI.title(row['name'].toString(), size: 16),
                 subtitle: widget.shift ? Text("${row['start_time']} – ${row['end_time']}") : null,
                 trailing: const Icon(Icons.edit_outlined, color: _C.blue),
                 onTap: () => edit(row),
-              ), padding: const EdgeInsets.symmetric(horizontal: 16))),
+              )), padding: const EdgeInsets.symmetric(horizontal: 16))),
         ]);
       },
     ),

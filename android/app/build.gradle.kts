@@ -5,6 +5,8 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val classroomBuild = providers.environmentVariable("NADI_CLASSROOM_BUILD").orNull == "1"
+
 android {
     namespace = "com.imkul7.nadihris"
     compileSdk = flutter.compileSdkVersion
@@ -25,6 +27,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (classroomBuild) applicationIdSuffix = ".kelas"
+        }
         release {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
@@ -43,6 +48,6 @@ flutter {
     source = "../.."
 }
 
-if (file("google-services.json").exists()) {
+if (!classroomBuild && file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
 }
