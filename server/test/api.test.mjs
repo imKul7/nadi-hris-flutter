@@ -257,3 +257,55 @@ test('security: cross-department manager isolation, check-out before check-in, a
   assert.equal(statuses[0],200);
   assert.ok([403,409].includes(statuses[1]));
 });
+
+test('HRD manages departments, rejects duplicates and records the actor', async () => {
+  const hr = await login('nadia@nadi.test');
+  const user = await login('raka@nadi.test');
+  const path = '/api/departments';
+  const body = {name:'Operasional'};
+  assert.equal((await request('POST',path,user,body)).status,403);
+  const created = await request('POST',path,hr,body);
+  assert.equal(created.status,201);
+  assert.equal((await request('POST',path,hr,{name:' operasional '})).status,409);
+  const edit = path+'/'+created.item.id;
+  assert.equal((await request('PATCH',edit,user,body)).status,403);
+  assert.equal((await request('PATCH',edit,hr,{name:'Logistik'})).status,200);
+  assert.ok((await request('GET',path,user)).departments.some(d=>d.name==='Logistik'));
+  assert.ok((await request('GET','/api/audit',hr)).logs.some(l=>l.action==='update_department' && l.actor_name));
+});
+
+test('night shift reaches employee schedule and cannot be rewritten after assignment', async () => {
+  const hr = await login('nadia@nadi.test');
+  const user = await login('raka@nadi.test');
+  const body = {name:'Malam tambahan',start_time:'21:00',end_time:'05:00'};
+  const path='/api/shifts';
+  assert.equal((await request('POST',path,user,body)).status,403);
+  for(const end_time of ['24:00','21:00','06:61']){
+    assert.equal((await request('POST',path,hr,{...body,end_time})).status,422);
+  }
+  const created=await request('POST',path,hr,body);
+  assert.equal(created.status,201);
+  const edit=path+'/'+created.item.id;
+  assert.equal((await request('PATCH',edit,hr,{...body,start_time:'20:30'})).status,200);
+  const user_id=(await request('GET','/api/me',user)).user.id;
+  const work_date='2030-02-03';
+  assert.equal((await request('POST','/api/schedules/assign',hr,{user_id,work_date,shift_id:created.item.id})).status,200);
+  assert.equal((await request('PATCH',edit,hr,body)).status,409);
+  const rows=(await request('GET','/api/schedules?from='+work_date+'&to='+work_date,user)).schedules;
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].start_time,'20:30');
+});
+
+test('HRD reads a saved check-in by date without exposing coordinates', async () => {
+  const hr=await login('nadia@nadi.test');
+  const user=await login('nadia@nadi.test');
+  const office=(await request('GET','/api/office',hr)).office;
+  const record=await request('POST','/api/attendance/check-in',user,{latitude:office.latitude,longitude:office.longitude,accuracy_m:5});
+  assert.equal(record.status,200);
+  const path='/api/hrd/attendance';
+  assert.equal((await request('GET',path,await login('maya@nadi.test'))).status,403);
+  assert.equal((await request('GET',path+'?date=bad',hr)).status,422);
+  const rows=(await request('GET',path+'?date='+record.attendance.work_date,hr)).attendance;
+  assert.ok(rows.some(r=>r.check_in_at===record.attendance.check_in_at));
+  assert.ok(rows.every(r=>!('check_in_lat' in r)));
+});

@@ -565,6 +565,62 @@ export function makeHandler(db, { firebase = firebaseBridge } = {}) {
         return reply(res, 200, { schedules: rows }, origin);
       }
 
+      // Only these two reference tables are editable. Never rewrite assigned shifts.
+      const master = path.match(/^\/api\/(departments|shifts)(?:\/(\d+))?$/);
+      if (master && ((!master[2] && method === 'POST') || (master[2] && method === 'PATCH'))) {
+        requireRole(u, ['hrd']);
+        const shift = master[1] === 'shifts';
+        const table = shift ? 'shifts' : 'departments';
+        const id = master[2] ? Number(master[2]) : null;
+        const b = await bodyJson(req);
+        if (!validateStr(b.name, 2, 80)) throw err(422, 'Nama harus 2–80 karakter');
+        const name = b.name.trim().replace(/\s+/g, ' ');
+        const clock = v => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+        if (shift && (!clock(b.start_time) || !clock(b.end_time) || b.start_time === b.end_time)) {
+          throw err(422, 'Jam mulai dan selesai harus berbeda, gunakan HH:mm');
+        }
+        try {
+          const item = await db.transaction(async tx => {
+            if (id !== null) {
+              if (!await tx.get(`SELECT id FROM ${table} WHERE id=?`, [id])) throw err(404, 'Data tidak ditemukan');
+              if (shift && await tx.get('SELECT id FROM schedules WHERE shift_id=? LIMIT 1', [id])) {
+                throw err(409, 'Shift sudah dipakai dalam jadwal. Tambahkan shift baru agar riwayat tetap utuh.');
+              }
+            }
+            const duplicate = await tx.get(`SELECT id FROM ${table} WHERE LOWER(name)=LOWER(?)`, [name]);
+            if (duplicate && duplicate.id !== id) throw err(409, 'Nama sudah digunakan');
+            const values = shift ? [name, b.start_time, b.end_time] : [name];
+            let key = id;
+            if (id === null) {
+              const row = await tx.run(shift ? 'INSERT INTO shifts(name,start_time,end_time) VALUES(?,?,?)'
+                : 'INSERT INTO departments(name) VALUES(?)', values);
+              key = row.lastInsertRowid;
+            } else {
+              await tx.run(shift ? 'UPDATE shifts SET name=?, start_time=?, end_time=? WHERE id=?'
+                : 'UPDATE departments SET name=? WHERE id=?', [...values, id]);
+            }
+            const entity = shift ? 'shift' : 'department';
+            await audit(tx, u.id, (id === null ? 'create_' : 'update_') + entity, entity, key);
+            return tx.get(`SELECT * FROM ${table} WHERE id=?`, [key]);
+          });
+          return reply(res, id === null ? 201 : 200, { item }, origin);
+        } catch (e) {
+          if (db.isUniqueError(e)) throw err(409, 'Nama sudah digunakan');
+          throw e;
+        }
+      }
+
+      if (path === '/api/hrd/attendance' && method === 'GET') {
+        requireRole(u, ['hrd']);
+        const date = urlObj.searchParams.get('date') ?? jakartaDate();
+        if (!validDate(date)) throw err(422, 'Tanggal tidak valid');
+        const attendance = await db.all(
+          `SELECT u.name,u.employee_id,a.work_date,a.check_in_at,a.check_out_at,a.check_in_accuracy
+           FROM attendance a JOIN users u ON u.id=a.user_id
+           WHERE a.work_date=? ORDER BY a.check_in_at DESC`, [date]);
+        return reply(res, 200, { date, attendance }, origin);
+      }
+
       if (path === '/api/departments' && method === 'GET') {
         const departments = await db.all('SELECT id,name FROM departments ORDER BY id');
         return reply(res, 200, { departments }, origin);
@@ -700,7 +756,7 @@ export function makeHandler(db, { firebase = firebaseBridge } = {}) {
       if (path === '/api/audit' && method === 'GET') {
         requireRole(u, ['hrd']);
         const logs = await db.all(
-          'SELECT id,actor_id,action,entity,entity_id,created_at FROM audit_logs ORDER BY id DESC LIMIT 200',
+          'SELECT a.id,a.actor_id,u.name AS actor_name,a.action,a.entity,a.entity_id,a.created_at FROM audit_logs a LEFT JOIN users u ON u.id=a.actor_id ORDER BY a.id DESC LIMIT 200',
         );
         return reply(res, 200, { logs }, origin);
       }

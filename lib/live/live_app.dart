@@ -49,7 +49,7 @@ class _LiveAppState extends State<LiveApp> {
     final pages=<Widget>[
       if(s.role=='hrd') _HrdHome(session:s,onOpen:go,revision:revision) else _Dashboard(session:s,onOpen:go,onTab:changeTab,revision:revision),
       _Requests(session:s,onCreate:()=>changeTab(2),revision:revision),
-      _Apply(session:s,onSuccess:()=>changeTab(1)),
+      if(s.role=='hrd') _Approvals(session:s) else _Apply(session:s,onSuccess:()=>changeTab(1)),
       _Schedule(session:s,revision:revision),
       _Profile(session:s,onLogout:() async {
         final fcmToken = NadiFirebase.registeredFcmToken;
@@ -65,7 +65,7 @@ class _LiveAppState extends State<LiveApp> {
         widget.onLogout();
       }),
     ];
-    const labels=['Beranda','Riwayat','Pengajuan','Jadwal','Profil'];
+    final labels=['Beranda','Riwayat',s.role=='hrd'?'Persetujuan':'Pengajuan','Jadwal','Profil'];
     const icons=[Icons.home_outlined,Icons.history_rounded,Icons.description_outlined,Icons.calendar_month_outlined,Icons.person_outline];
     const active=[Icons.home_rounded,Icons.history_rounded,Icons.description_rounded,Icons.calendar_month_rounded,Icons.person_rounded];
     return Scaffold(backgroundColor:_C.canvas,
@@ -145,7 +145,7 @@ class _LoadState extends State<_Load>{
     return widget.builder(s.data??{});
   });
 }
-String _time(String? iso){if(iso==null)return '--:--';try{final d=DateTime.parse(iso).toLocal();return '${d.hour.toString().padLeft(2,'0')}:${d.minute.toString().padLeft(2,'0')}';}catch(_){return '--:--';}}
+String _time(String? iso){if(iso==null)return '--:--';try{final d=DateTime.parse(iso).toUtc().add(const Duration(hours:7));return '${d.hour.toString().padLeft(2,'0')}:${d.minute.toString().padLeft(2,'0')}';}catch(_){return '--:--';}}
 Map<String,dynamic> _cast(dynamic value)=>(value as Map).cast<String,dynamic>();
 List<Map<String,dynamic>> _rows(dynamic value)=>(value as List? ?? []).map(_cast).toList();
 
@@ -222,15 +222,23 @@ class _AttendanceState extends State<_Attendance>{
   bool busy=false;
   String message='Tekan periksa GPS untuk membaca lokasi secara langsung.';
   @override void initState(){super.initState();load();}
-  Future<void> load()async{try{
+  Future<void> load()async{
+    setState(()=>busy=true);
+    try{await readOffice();}
+    catch(e){if(mounted)setState(()=>message=e.toString());}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
+  Future<void> readOffice()async{
     final o=await widget.session.api.call('GET','/api/office',token:widget.session.token);
     final a=await widget.session.api.call('GET','/api/attendance/today',token:widget.session.token);
     if(mounted)setState((){office=_cast(o['office']);attendance=a['attendance']==null?null:_cast(a['attendance']);});
-  }catch(e){if(mounted)setState(()=>message=e.toString());}}
+  }
   Future<void> gps()async{
     if(busy)return;
-    setState(()=>busy=true);
+    setState((){busy=true;position=null;message='Memperbarui zona kantor dan GPS…';});
     try{
+      await readOffice();
+      if(!mounted)return;
       if(!await Geolocator.isLocationServiceEnabled())throw Exception('Layanan lokasi HP belum aktif');
       var perm=await Geolocator.checkPermission();
       if(perm==LocationPermission.denied)perm=await Geolocator.requestPermission();
@@ -253,12 +261,16 @@ class _AttendanceState extends State<_Attendance>{
   }
   Future<void> action(String type)async{
     if(busy)return;
+    if(position!=null && DateTime.now().difference(position!.timestamp).abs()>const Duration(minutes:2)){
+      setState((){position=null;message='Lokasi sudah kedaluwarsa. Periksa GPS kembali.';});
+      return;
+    }
     if(position==null){_UI.toast(context,'Periksa GPS terlebih dahulu.');return;}
     setState(()=>busy=true);
     try{
       final r=await widget.session.api.call('POST','/api/attendance/$type',token:widget.session.token,body:{
         'latitude':position!.latitude,'longitude':position!.longitude,'accuracy_m':position!.accuracy});
-      if(mounted){setState(()=>attendance=_cast(r['attendance']));_UI.toast(context,'${type=='check-in'?'Check-in':'Check-out'} tersimpan di database.');}
+      if(mounted){setState((){attendance=_cast(r['attendance']);position=null;message='Presensi tersimpan. Periksa GPS lagi untuk transaksi berikutnya.';});_UI.toast(context,'${type=='check-in'?'Check-in':'Check-out'} tersimpan di database.');}
     }catch(e){if(mounted)_UI.toast(context,e.toString());}
     finally{if(mounted)setState(()=>busy=false);}
   }
@@ -279,14 +291,19 @@ class _AttendanceState extends State<_Attendance>{
             Container(width:140,height:140,decoration:BoxDecoration(shape:BoxShape.circle,color:_C.blue.withValues(alpha:.10),border:Border.all(color:_C.blue.withValues(alpha:.48),width:2))),
             const Icon(Icons.location_on_rounded,color:_C.blue,size:42),
             Positioned(bottom:13,left:13,right:13,child:_UI.panel(Row(children:[const Icon(Icons.business_outlined,color:_C.green),
-              const SizedBox(width:10),Expanded(child:_UI.text(o == null ? 'Kantor Utama' : (o['name']?.toString() ?? 'Kantor Utama'),size:12,weight:FontWeight.w700)),
-              _UI.chip('${radius.toStringAsFixed(0)} m')]),padding:const EdgeInsets.all(10))),
+              const SizedBox(width:10),Expanded(child:_UI.text(o == null ? 'Memuat zona' : (o['name']?.toString() ?? 'Kantor Utama'),size:12,weight:FontWeight.w700)),
+              _UI.chip(o==null?'—':'${radius.toStringAsFixed(0)} m')]),padding:const EdgeInsets.all(10))),
           ])),
         const SizedBox(height:18),_UI.title('Akurasi & keamanan',size:17),const SizedBox(height:11),
         Row(children:[_UI.stat('Jarak ke kantor',dist==null?'--':'${dist.toStringAsFixed(0)} m'),
           const SizedBox(width:10),_UI.stat('Akurasi GPS',p==null?'--':'${p.accuracy.toStringAsFixed(0)} m',color:_C.green)]),
         const SizedBox(height:14),_UI.panel(Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
           _UI.chip(allowed?'Lokasi dalam zona':'Belum memenuhi zona',bg:allowed?const Color(0xFFE4F5EE):const Color(0xFFFFF2D9),fg:allowed?_C.green:_C.amber),
+          if(dist!=null)...[
+            const SizedBox(height:8),
+            _UI.text('Jarak + akurasi: ${(dist+position!.accuracy).toStringAsFixed(1)} m · radius ${radius.toStringAsFixed(0)} m',size:12),
+            if(!allowed)_UI.text(position!.accuracy>100?'Akurasi harus 100 m atau lebih baik.':'Posisi dan rentang akurasi belum sepenuhnya di dalam zona.',color:_C.amber,size:12),
+          ],
           const SizedBox(height:8),_UI.text(message,size:12,color:_C.grey),
         ])),const SizedBox(height:15),
         _UI.bigButton(busy?'Memproses...':'Periksa GPS perangkat',busy?null:gps,icon:Icons.gps_fixed),
@@ -562,6 +579,9 @@ class _HrdHomeState extends State<_HrdHome>{int rev=0;
       const SizedBox(height:24),_UI.title('Kelola sistem',size:17),const SizedBox(height:13),
       _Action(Icons.people_outline,'Data karyawan','Lihat & tambah akun karyawan',()=>widget.onOpen(_Staff(session:widget.session))),
       const SizedBox(height:10),_Action(Icons.location_on_outlined,'Lokasi Geofencing','Koordinat kantor dan radius',()=>widget.onOpen(_OfficeAdmin(session:widget.session))),
+      const SizedBox(height:10),_Action(Icons.groups_outlined,'Master departemen','Tambah dan ubah departemen',()=>widget.onOpen(_MasterPage(widget.session,shift:false))),
+      const SizedBox(height:10),_Action(Icons.schedule,'Master shift','Tambah dan ubah jam kerja',()=>widget.onOpen(_MasterPage(widget.session,shift:true))),
+      const SizedBox(height:10),_Action(Icons.event_available,'Rekap presensi','Jam masuk dan pulang per tanggal',()=>widget.onOpen(_DailyAttendance(widget.session))),
       const SizedBox(height:10),_Action(Icons.calendar_month_outlined,'Shift & Jadwal','Penugasan shift ke karyawan',()=>widget.onOpen(_ShiftAdmin(session:widget.session))),
       const SizedBox(height:10),_Action(Icons.fact_check_outlined,'Persetujuan HRD','Permohonan kepala departemen',()=>widget.onOpen(_Approvals(session:widget.session))),
       const SizedBox(height:10),_Action(Icons.insights_outlined,'Audit dan laporan','Log aktivitas sistem',()=>widget.onOpen(_Audit(session:widget.session))),
@@ -601,11 +621,9 @@ class _NewStaff extends StatefulWidget{
 }
 class _NewStaffState extends State<_NewStaff>{
   final id=TextEditingController(),name=TextEditingController(),email=TextEditingController(),pass=TextEditingController();
-  String role='karyawan';int dept=1;bool busy=false;
-  List<Map<String,dynamic>> departments=const [
-    {'id':1,'name':'Quality Control'},{'id':2,'name':'Production'},
-    {'id':3,'name':'Finance'},{'id':4,'name':'Human Resources'},
-  ];
+  String role='karyawan';int? dept;bool busy=false;
+  List<Map<String,dynamic>> departments=const [];
+  String? deptError;
   @override
   void initState(){
     super.initState();
@@ -615,13 +633,14 @@ class _NewStaffState extends State<_NewStaff>{
     try{
       final d=await widget.session.api.call('GET','/api/departments',token:widget.session.token);
       final list=_rows(d['departments']);
-      if(mounted&&list.isNotEmpty){
+      if(list.isEmpty)throw Exception("Tambahkan departemen terlebih dahulu.");
+      if(mounted){
         setState((){
-          departments=list;
+          departments=list;deptError=null;
           if(!departments.any((item)=>item['id']==dept))dept=departments.first['id'] as int;
         });
       }
-    }catch(_){}
+    }catch(e){if(mounted)setState(()=>deptError=e.toString());}
   }
   @override void dispose(){id.dispose();name.dispose();email.dispose();pass.dispose();super.dispose();}
   Future<void> save()async{if(busy)return;setState(()=>busy=true);try{
@@ -633,13 +652,14 @@ class _NewStaffState extends State<_NewStaff>{
     SizedBox(width:310,child:Column(mainAxisSize:MainAxisSize.min,children:[
       for(final pair in [(id,'ID Karyawan'),(name,'Nama'),(email,'Email'),(pass,'Password minimal 10 karakter')])...[
         TextField(controller:pair.$1,obscureText:identical(pair.$1,pass),decoration:InputDecoration(labelText:pair.$2)),const SizedBox(height:9)],
-      DropdownButtonFormField<String>(initialValue:role,items:['karyawan','manajer','kepala_departemen','hrd']
+      DropdownButtonFormField<String>(initialValue:role,isExpanded:true,items:['karyawan','manajer','kepala_departemen','hrd']
         .map((r)=>DropdownMenuItem(value:r,child:Text(_roleName(r)))).toList(),onChanged:(r)=>setState(()=>role=r??role)),
-      const SizedBox(height:10),DropdownButtonFormField<int>(initialValue:dept,items:departments
+      const SizedBox(height:10),DropdownButtonFormField<int>(isExpanded:true,initialValue:dept,decoration:const InputDecoration(labelText:'Departemen'),items:departments
         .map((d)=>DropdownMenuItem(value:d['id'] as int,child:Text(d['name'].toString()))).toList(),
         onChanged:(v)=>setState(()=>dept=v??dept)),
+      if(deptError!=null) _UI.error(deptError!,_loadDepartments),
     ]))),actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Batal')),
-      FilledButton(onPressed:busy?null:save,child:const Text('Simpan'))]);
+      FilledButton(onPressed:busy||dept==null?null:save,child:const Text('Simpan'))]);
 }
 class _OfficeAdmin extends StatefulWidget{final LiveSession session;const _OfficeAdmin({required this.session});@override State<_OfficeAdmin> createState()=>_OfficeAdminState();}
 class _OfficeAdminState extends State<_OfficeAdmin>{
@@ -651,8 +671,8 @@ class _OfficeAdminState extends State<_OfficeAdmin>{
       lon.text=x['longitude'].toString();radius.text=x['radius_m'].toString();ready=true;}return d;}
   Future<void> save()async{
     if(busy)return;
-    final parsedLat=double.tryParse(lat.text.trim());
-    final parsedLon=double.tryParse(lon.text.trim());
+    final parsedLat=double.tryParse(lat.text.trim().replaceAll(',', '.'));
+    final parsedLon=double.tryParse(lon.text.trim().replaceAll(',', '.'));
     final parsedRadius=double.tryParse(radius.text.trim());
     if(parsedLat==null||parsedLon==null||parsedRadius==null){
       _UI.toast(context,'Latitude, Longitude, dan Radius harus berupa angka yang valid.');
@@ -664,7 +684,7 @@ class _OfficeAdminState extends State<_OfficeAdmin>{
       if(mounted)_UI.toast(context,'Zona kantor disimpan di database.');
     }catch(e){if(mounted)_UI.toast(context,e.toString());}finally{if(mounted)setState(()=>busy=false);}}
   @override Widget build(BuildContext context)=>Scaffold(backgroundColor:_C.canvas,appBar:AppBar(title:const Text('Zona Geofencing'),backgroundColor:_C.canvas),
-    body:_Load(get:load,builder:(_)=>_Page(title:'Lokasi kantor',caption:'Atur radius dan titik referensi',children:[
+    body:_Load(get:load,builder:(_)=>_Page(title:'Lokasi kantor',caption:'Radius 30–5.000 meter. Gunakan titik lokasi pengujian yang disetujui.',children:[
       for(final p in [(name,'Nama kantor'),(lat,'Latitude'),(lon,'Longitude'),(radius,'Radius (meter)')])...[
         TextField(controller:p.$1,decoration:InputDecoration(labelText:p.$2)),const SizedBox(height:13)],
       _UI.bigButton(busy?'Menyimpan...':'Simpan konfigurasi',busy?null:save),const SizedBox(height:15),
@@ -672,25 +692,31 @@ class _OfficeAdminState extends State<_OfficeAdmin>{
 }
 class _ShiftAdmin extends StatefulWidget{final LiveSession session;const _ShiftAdmin({required this.session});@override State<_ShiftAdmin> createState()=>_ShiftAdminState();}
 class _ShiftAdminState extends State<_ShiftAdmin>{
-  int? selectedUser;int selectedShift=1;DateTime day=DateTime.now();bool busy=false;
+  int? selectedUser,selectedShift;String? receipt;DateTime day=DateTime.now();bool busy=false;
   Future<Map<String,dynamic>> load()async{final a=await widget.session.api.call('GET','/api/staff',token:widget.session.token);
-    final b=await widget.session.api.call('GET','/api/shifts',token:widget.session.token);return {'staff':a['staff'],'shifts':b['shifts']};}
-  Future<void> save()async{if(busy||selectedUser==null)return;setState(()=>busy=true);try{
+    final b=await widget.session.api.call('GET','/api/shifts',token:widget.session.token);final shifts=_rows(b['shifts']);
+    if(shifts.isNotEmpty)selectedShift=shifts.first['id'] as int;
+    return {'staff':_rows(a['staff']).where((u)=>u['active']!=0).toList(),'shifts':shifts};}
+  Future<void> save(String summary)async{if(busy||selectedUser==null||selectedShift==null)return;setState(()=>busy=true);try{
     final date='${day.year}-${day.month.toString().padLeft(2,'0')}-${day.day.toString().padLeft(2,'0')}';
     await widget.session.api.call('POST','/api/schedules/assign',token:widget.session.token,body:{'user_id':selectedUser,'shift_id':selectedShift,'work_date':date});
-    if(mounted)_UI.toast(context,'Jadwal tersimpan di database');
+    if(mounted)setState(()=>receipt='Jadwal tersimpan · $date\n$summary');
   }catch(e){if(mounted)_UI.toast(context,e.toString());}finally{if(mounted)setState(()=>busy=false);}}
   @override Widget build(BuildContext context)=>Scaffold(backgroundColor:_C.canvas,appBar:AppBar(title:const Text('Penugasan shift'),backgroundColor:_C.canvas),
     body:_Load(get:load,builder:(d){final staff=_rows(d['staff']),shifts=_rows(d['shifts']);return _Page(
       title:'Atur jadwal',caption:'Penugasan berbasis data karyawan',children:[
-        _UI.panel(Column(children:[DropdownButtonFormField<int>(initialValue:selectedUser,decoration:const InputDecoration(labelText:'Karyawan'),
-          items:staff.map((u)=>DropdownMenuItem(value:u['id'] as int,child:Text(u['name'].toString()))).toList(),onChanged:(v)=>setState(()=>selectedUser=v)),
-          const SizedBox(height:15),DropdownButtonFormField<int>(initialValue:selectedShift,
+        _UI.panel(Column(children:[DropdownButtonFormField<int>(isExpanded:true,initialValue:selectedUser,decoration:const InputDecoration(labelText:'Karyawan'),
+          items:staff.map((u)=>DropdownMenuItem(value:u['id'] as int,child:Text(u['name'].toString()))).toList(),onChanged:busy?null:(v)=>setState(()=>selectedUser=v)),
+          const SizedBox(height:15),DropdownButtonFormField<int>(isExpanded:true,initialValue:selectedShift,
           decoration:const InputDecoration(labelText:'Shift'),items:shifts.map((s)=>DropdownMenuItem(value:s['id'] as int,
-            child:Text('${s['name']} (${s['start_time']}–${s['end_time']})'))).toList(),onChanged:(v)=>setState(()=>selectedShift=v??1)),
+            child:Text('${s['name']} (${s['start_time']}–${s['end_time']})'))).toList(),onChanged:busy?null:(v)=>setState(()=>selectedShift=v)),
           const SizedBox(height:13),_DateRow(date:day,onTap:()async{final d=await showDatePicker(context:context,initialDate:day,
             firstDate:DateTime(2024),lastDate:DateTime(2035));if(d!=null&&mounted)setState(()=>day=d);}),
-          const SizedBox(height:18),_UI.bigButton(busy?'Menyimpan...':'Tetapkan shift',busy||selectedUser==null?null:save)])),
+          const SizedBox(height:18),_UI.bigButton(busy?'Menyimpan...':'Tetapkan shift',busy||selectedUser==null||selectedShift==null?null:()=>save(
+            "${staff.firstWhere((u)=>u['id']==selectedUser)['name']} · ${shifts.firstWhere((s)=>s['id']==selectedShift)['name']}")),
+          if(receipt!=null)Padding(padding:const EdgeInsets.only(top:14),child:_UI.text(receipt!,color:_C.green)),
+          if(shifts.isEmpty)_UI.text('Tambahkan master shift terlebih dahulu.'),
+        ])),
       ]); }));
 }
 class _Audit extends StatelessWidget {final LiveSession session;const _Audit({required this.session});
@@ -701,7 +727,8 @@ class _Audit extends StatelessWidget {final LiveSession session;const _Audit({re
         ...rows.map((r)=>Padding(padding:const EdgeInsets.only(bottom:9),child:_UI.panel(Row(children:[
           const Icon(Icons.history_toggle_off,color:_C.blue),const SizedBox(width:11),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,
             children:[_UI.text(r['action'].toString(),weight:FontWeight.w700),
-              _UI.text('${r['entity']} • ${r['created_at']}',size:10,color:_C.grey)]))])))),
+              _UI.text("${r['actor_name']??'Sistem'} · ${r['entity']} #${r['entity_id']??'-'}",size:12),
+              _UI.text("${DateTime.parse(r['created_at']).toUtc().add(const Duration(hours:7)).toIso8601String().substring(0,10)} · ${_time(r['created_at'])} WIB",size:11,color:_C.grey)]))])))),
       ]); }));
 }
 class _PasswordChangeSheet extends StatefulWidget {
@@ -1037,4 +1064,156 @@ class _ProfileState extends State<_Profile> {
       ],
     );
   }
+}
+
+class _MasterPage extends StatefulWidget {
+  final LiveSession session;
+  final bool shift;
+  const _MasterPage(this.session, {required this.shift});
+  @override
+  State<_MasterPage> createState() => _MasterPageState();
+}
+
+class _MasterPageState extends State<_MasterPage> {
+  int revision = 0;
+  String get resource => widget.shift ? 'shifts' : 'departments';
+  String get label => widget.shift ? 'shift' : 'departemen';
+
+  Future<void> edit([Map<String,dynamic>? item]) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _MasterEditor(widget.session, resource, label, item),
+    );
+    if (mounted && saved == true) {
+      setState(() => revision++);
+      _UI.toast(context, 'Data $label tersimpan.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: _C.canvas,
+    appBar: AppBar(title: Text('Master $label')),
+    body: _Load(
+      revision: revision,
+      get: () => widget.session.api.call('GET', '/api/$resource', token: widget.session.token),
+      builder: (data) {
+        final rows = _rows(data[resource]);
+        return _Page(title: '${rows.length} $label', caption: widget.shift
+          ? 'Shift yang sudah dipakai dikunci agar jadwal lama tidak berubah.'
+          : 'Perubahan nama berlaku untuk seluruh anggota departemen.', children: [
+          _UI.bigButton('Tambah $label', () => edit(), icon: Icons.add),
+          for (final row in rows)
+            Padding(padding: const EdgeInsets.only(top: 10), child: _UI.panel(
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: _UI.title(row['name'].toString(), size: 16),
+                subtitle: widget.shift ? Text("${row['start_time']} – ${row['end_time']}") : null,
+                trailing: const Icon(Icons.edit_outlined, color: _C.blue),
+                onTap: () => edit(row),
+              ), padding: const EdgeInsets.symmetric(horizontal: 16))),
+        ]);
+      },
+    ),
+  );
+}
+
+class _MasterEditor extends StatefulWidget {
+  final LiveSession session;
+  final String resource, label;
+  final Map<String,dynamic>? item;
+  const _MasterEditor(this.session, this.resource, this.label, this.item);
+  @override
+  State<_MasterEditor> createState() => _MasterEditorState();
+}
+
+class _MasterEditorState extends State<_MasterEditor> {
+  late String name = widget.item?['name'] ?? '';
+  late String start = widget.item?['start_time'] ?? '';
+  late String end = widget.item?['end_time'] ?? '';
+  String? error;
+  bool saving = false;
+
+  Future<void> save() async {
+    if (saving) return;
+    setState(() { saving = true; error = null; });
+    try {
+      final id = widget.item?['id'];
+      final path = '/api/${widget.resource}';
+      await widget.session.api.call(id == null ? 'POST' : 'PATCH', id == null ? path : '$path/$id',
+        token: widget.session.token, body: {
+          'name': name.trim(),
+          if (widget.resource == 'shifts') ...{'start_time':start.trim(),'end_time':end.trim()},
+        });
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) setState(() { saving = false; error = e.toString(); });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text("${widget.item == null ? 'Tambah' : 'Ubah'} ${widget.label}"),
+    content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      TextFormField(initialValue: name, enabled: !saving, maxLength: 80,
+        decoration: const InputDecoration(labelText:'Nama'), onChanged: (v) => name = v),
+      if (widget.resource == 'shifts') ...[
+        TextFormField(initialValue: start, enabled: !saving,
+          decoration: const InputDecoration(labelText:'Mulai (HH:mm)',hintText:'07:00'), onChanged: (v) => start = v),
+        TextFormField(initialValue: end, enabled: !saving,
+          decoration: const InputDecoration(labelText:'Selesai (HH:mm)',hintText:'15:00'), onChanged: (v) => end = v),
+      ],
+      if (error != null) _UI.text(error!, color: _C.red),
+    ])),
+    actions: [
+      TextButton(onPressed: saving ? null : () => Navigator.pop(context),child: const Text('Batal')),
+      FilledButton(onPressed: saving ? null : save,child: Text(saving ? 'Menyimpan...' : 'Simpan')),
+    ],
+  );
+}
+
+class _DailyAttendance extends StatefulWidget {
+  final LiveSession session;
+  const _DailyAttendance(this.session);
+  @override
+  State<_DailyAttendance> createState() => _DailyAttendanceState();
+}
+
+class _DailyAttendanceState extends State<_DailyAttendance> {
+  int revision = 0;
+  String? date;
+  Future<void> selectDate(String current) async {
+    final chosen = await showDatePicker(context: context,
+      initialDate: DateTime.parse(current), firstDate: DateTime(2020), lastDate: DateTime(2100));
+    if (chosen != null && mounted) {
+      setState(() { date = chosen.toIso8601String().split('T').first; revision++; });
+    }
+  }
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: _C.canvas,
+    appBar: AppBar(title: const Text('Rekap presensi'), actions: [
+      IconButton(onPressed: () => setState(() => revision++), tooltip: 'Segarkan', icon: const Icon(Icons.refresh)),
+    ]),
+    body: _Load(revision: revision,
+      get: () => widget.session.api.call('GET', '/api/hrd/attendance${date == null ? "" : "?date=$date"}',
+        token: widget.session.token),
+      builder: (data) {
+        final rows = _rows(data['attendance']);
+        final complete = rows.where((r) => r['check_out_at'] != null).length;
+        final current = data['date'] as String;
+        return _Page(title: '${rows.length} hadir', caption: '$complete sudah pulang · ${rows.length-complete} belum check-out', children: [
+          _UI.bigButton(current, () => selectDate(current), icon: Icons.calendar_month),
+          if (rows.isEmpty) const Padding(padding: EdgeInsets.only(top:20), child: Text('Belum ada presensi pada tanggal ini.')),
+          for (final row in rows)
+            Padding(padding: const EdgeInsets.only(top:10), child: _UI.panel(Column(
+              crossAxisAlignment: CrossAxisAlignment.start, children: [
+                _UI.title("${row['name']} · ${row['employee_id']}", size: 15),
+                const SizedBox(height: 6),
+                _UI.text("Masuk ${_time(row['check_in_at'])}   ·   Pulang ${_time(row['check_out_at'])} WIB"),
+              ]))),
+        ]);
+      }),
+  );
 }
