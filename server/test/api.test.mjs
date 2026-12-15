@@ -8,6 +8,7 @@ import {resolveDbDriver,getMysqlConfig} from '../src/database.mjs';
 
 let server,db,url,dir;
 const firebaseEvents=[];
+let nextInvalidTokens=[];
 const fakeFirebase={
   async verifyIdToken(token){
     if(token==='D'.repeat(128))return {uid:'test-raka',email:'raka@nadi.test',email_verified:true};
@@ -16,7 +17,12 @@ const fakeFirebase={
     if(token==='G'.repeat(128))return {uid:'test-other',email:'raka@nadi.test',email_verified:true};
     throw new Error('Invalid Firebase ID token');
   },
-  async publish(event){firebaseEvents.push(event);}
+  async publish(event){
+    firebaseEvents.push(event);
+    const invalid=nextInvalidTokens;
+    nextInvalidTokens=[];
+    return {firestoreWritten:true,fcmSent:Math.max(0,(event.tokens?.length||0)-invalid.length),fcmFailed:invalid.length,invalidTokens:invalid};
+  }
 };
 const pw=process.env.NADI_SEED_PASSWORD||'NadiDemo!2026';
 const json=async(r)=>({...await r.json(),status:r.status});
@@ -196,4 +202,58 @@ test('database driver selector supports sqlite and mysql configuration safely',(
   assert.equal(cfg.port,3306);
   assert.equal(cfg.user,'nadi_user');
   assert.equal(cfg.database,'nadi_hris');
+});
+
+test('logout revokes only current device FCM token and keeps other devices',async()=>{
+  const signed=await request('POST','/api/auth/firebase',null,{id_token:'D'.repeat(128)});
+  const devA='device-alpha-token-'.repeat(4);
+  const devB='device-bravo-token-'.repeat(4);
+  assert.equal((await request('POST','/api/me/fcm-token',signed.token,{token:devA})).status,200);
+  assert.equal((await request('POST','/api/me/fcm-token',signed.token,{token:devB})).status,200);
+  assert.equal((await request('POST','/api/logout',signed.token,{fcm_token:devA})).status,200);
+  const remaining=await db.all('SELECT token FROM fcm_tokens WHERE user_id=?',[signed.user.id]);
+  assert.equal(remaining.some(r=>r.token===devA),false);
+  assert.equal(remaining.some(r=>r.token===devB),true);
+});
+
+test('invalid FCM tokens returned by Firebase bridge are cleaned up without breaking approval',async()=>{
+  const signed=await request('POST','/api/auth/firebase',null,{id_token:'D'.repeat(128)});
+  const stale='stale-fcm-device-token-'.repeat(3);
+  assert.equal((await request('POST','/api/me/fcm-token',signed.token,{token:stale})).status,200);
+  const reqCreated=await request('POST','/api/requests',signed.token,{kind:'lembur',start_date:'2027-06-01',end_date:'2027-06-01',reason:'Penyelesaian audit kualitas akhir'});
+  assert.equal(reqCreated.status,201);
+  nextInvalidTokens=[stale];
+  const manager=await login('maya@nadi.test');
+  const approved=await request('POST',`/api/requests/${reqCreated.request.id}/approve`,manager,{note:'OK'});
+  assert.equal(approved.status,200);
+  assert.equal(approved.request.status,'menunggu_kepala');
+  const staleLeft=await db.get('SELECT COUNT(*) AS n FROM fcm_tokens WHERE token=?',[stale]);
+  assert.equal(Number(staleLeft.n),0);
+});
+
+test('security: cross-department manager isolation, check-out before check-in, and concurrent approval safety',async()=>{
+  const hrd=await login('nadia@nadi.test');
+  const employee=await login('raka@nadi.test');
+  const managerDept1=await login('maya@nadi.test');
+  // Create manager in department 2 (Production)
+  const mgr2Res=await request('POST','/api/staff',hrd,{employee_id:'MGR-00002',name:'Budi Produksi',email:'budi.mgr@nadi.test',password:'SecurePass!2026',role:'manajer',department_id:2});
+  assert.equal(mgr2Res.status,201);
+  const mgr2Token=(await request('POST','/api/login',null,{email:'budi.mgr@nadi.test',password:'SecurePass!2026'})).token;
+  // Check-out before check-in must return 409
+  assert.equal((await request('POST','/api/attendance/check-out',mgr2Token,{latitude:-6.198471,longitude:106.993363,accuracy_m:8})).status,409);
+  // Employee in dept 1 creates request
+  const reqDept1=await request('POST','/api/requests',employee,{kind:'izin',start_date:'2027-07-01',end_date:'2027-07-01',reason:'Urusan administrasi keluarga'});
+  assert.equal(reqDept1.status,201);
+  // Manager from dept 2 cannot see or approve dept 1 request
+  const mgr2Queue=await request('GET','/api/approvals',mgr2Token);
+  assert.equal(mgr2Queue.requests.some(r=>r.id===reqDept1.request.id),false);
+  assert.equal((await request('POST',`/api/requests/${reqDept1.request.id}/approve`,mgr2Token,{})).status,403);
+  // Concurrent double-approval by dept 1 manager: only ONE succeeds
+  const [r1,r2]=await Promise.all([
+    request('POST',`/api/requests/${reqDept1.request.id}/approve`,managerDept1,{note:'A'}),
+    request('POST',`/api/requests/${reqDept1.request.id}/approve`,managerDept1,{note:'B'}),
+  ]);
+  const statuses=[r1.status,r2.status].sort((a,b)=>a-b);
+  assert.equal(statuses[0],200);
+  assert.ok([403,409].includes(statuses[1]));
 });

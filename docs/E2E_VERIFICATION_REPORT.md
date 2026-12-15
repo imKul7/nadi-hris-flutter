@@ -35,7 +35,20 @@
 4. `e2e_04_riwayat_pengajuan.png` — Riwayat Pengajuan Cuti berstatus `Disetujui` dengan `Catatan reviewer`.
 5. `e2e_05_jadwal_shift.png` — Jadwal Kerja shift yang ditetapkan HRD secara dinamis.
 
-## 4. Status Jujur: Belum Dapat Diklaim PASS (Menunggu Setup Live)
+## 4. Verifikasi Live Firebase — Project `nadi-hris` (PASS)
 
-- **MySQL Live (Laragon):** Kode dual-driver `mysql2` sudah selesai di `server/src/database.mjs` dan lolos unit test konfigurasi, namun Laragon belum terpasang di laptop ini (hanya ditemukan `C:\xampp` dengan error tabel Aria pada data dir lama). Pengujian runtime `storage: "mysql"` perlu dilakukan setelah Laragon MySQL aktif di port `3306`.
-- **Firebase Live (Auth Google/Email, Reset Password, Firestore, FCM):** Fondasi kode Flutter + Admin SDK + Firestore Rules + conditional Gradle plugin sudah siap dan teruji dengan mock test di backend, namun `android/app/google-services.json`, `firebase.local.json`, dan service account JSON dari Firebase Console belum dibuat.
+| Komponen Firebase | Hasil | Bukti Aktual |
+|---|---|---|
+| **Firestore Security Rules** | **PASS** | `firebase deploy --only firestore:rules --project nadi-hris` berhasil merilis `firebase/firestore.rules` |
+| **Firebase Admin SDK Backend** | **PASS** | Terhubung ke project `nadi-hris` via `GOOGLE_APPLICATION_CREDENTIALS` (file di luar repository, tidak ter-track Git) |
+| **Firebase Auth (Email/Password)** | **PASS** | Akun demo `raka@nadi.test` (`uid: <firebase_uid_terverifikasi>`, `emailVerified: true`) berhasil login via Firebase Auth dan memperoleh ID Token asli |
+| **Pertukaran Token `/api/auth/firebase`** | **PASS (200)** | Backend memverifikasi ID Token asli via Admin SDK dan memetakan ke `role: karyawan` (`EMP-00042`) |
+| **Reset Password & Verifikasi Email** | **PASS** | `generatePasswordResetLink` & `generateEmailVerificationLink` berhasil menghasilkan tautan resmi Firebase `nadi-hris` |
+| **Cloud Firestore Notification Inbox** | **PASS** | Persetujuan berjenjang (Manajer → Kepala Dept) menulis **2 dokumen notifikasi nyata** ke `user_notifications/<firebase_uid>/items` (`<firestore_doc_id_1>` dan `<firestore_doc_id_2>`) |
+| **Akun HRIS untuk Google Sign-In** | **PASS** | Akun Google penguji (`<email-google-penguji>`, `EMP-00099`, `karyawan`) didaftarkan HRD agar siap login via Google Sign-In di Android |
+| **Keamanan Kredensial** | **PASS** | `firebase.local.json` (UTF-8 tanpa BOM) dan `android/app/google-services.json` terverifikasi diabaikan `.gitignore` |
+
+## 5. Status Jujur: Langkah Akhir di PowerShell Windows (Di Luar Proxy Agen)
+
+- **Build APK dengan `--dart-define-from-file=firebase.local.json` & UI Google Sign-In / FCM di `Pixel_8`:** Perlu dijalankan dari PowerShell Windows biasa agar `flutter build apk` / Gradle dapat mengunduh plugin `com.google.gms:google-services:4.4.2` dan artefak Flutter tanpa terhalang proxy lokal sesi agen.
+- **MySQL Live (Laragon):** Kode dual-driver `mysql2` siap di `server/src/database.mjs`; pengujian runtime `storage: "mysql"` menunggu Laragon MySQL aktif di port `3306`.

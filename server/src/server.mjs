@@ -195,7 +195,12 @@ export function makeHandler(db, { firebase = firebaseBridge } = {}) {
     );
     const tokens = rows.map((r) => r.token);
     try {
-      await firebase.publish({ uid: recipient.firebase_uid, title, body, tokens });
+      const result = await firebase.publish({ uid: recipient.firebase_uid, title, body, tokens });
+      if (Array.isArray(result?.invalidTokens) && result.invalidTokens.length > 0) {
+        for (const badToken of result.invalidTokens) {
+          await db.run('DELETE FROM fcm_tokens WHERE token_hash=?', [hashToken(badToken)]);
+        }
+      }
     } catch (e) {
       console.warn('Firebase notification unavailable:', e.message);
     }
@@ -297,9 +302,16 @@ export function makeHandler(db, { firebase = firebaseBridge } = {}) {
       const method = req.method;
 
       if (path === '/api/logout' && method === 'POST') {
+        const b = await bodyJson(req);
         await db.run('DELETE FROM sessions WHERE token_hash=?', [
           hashToken(req.headers.authorization.slice(7)),
         ]);
+        if (validateStr(b.fcm_token, 32, 4096)) {
+          await db.run('DELETE FROM fcm_tokens WHERE token_hash=? AND user_id=?', [
+            hashToken(b.fcm_token),
+            u.id,
+          ]);
+        }
         return reply(res, 200, { ok: true }, origin);
       }
 
@@ -313,6 +325,16 @@ export function makeHandler(db, { firebase = firebaseBridge } = {}) {
         if (!validateStr(b.token, 32, 4096)) throw err(422, 'FCM token tidak valid');
         const hashed = hashToken(b.token);
         await db.upsertFcmToken(hashed, u.id, b.token, now());
+        return reply(res, 200, { ok: true }, origin);
+      }
+
+      if (path === '/api/me/fcm-token/revoke' && method === 'POST') {
+        const b = await bodyJson(req);
+        if (!validateStr(b.token, 32, 4096)) throw err(422, 'FCM token tidak valid');
+        await db.run('DELETE FROM fcm_tokens WHERE token_hash=? AND user_id=?', [
+          hashToken(b.token),
+          u.id,
+        ]);
         return reply(res, 200, { ok: true }, origin);
       }
 
