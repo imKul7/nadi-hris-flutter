@@ -234,6 +234,7 @@ class _AttendanceState extends State<_Attendance>{
   String mode = 'actual';
   Map<String,dynamic>? preview;
   bool get simulating => _laptopDemo && mode != 'actual';
+  bool get previewAllowed => preview?['allowed'] == true;
 
   Future<void> simulate() async {
     if (busy || !simulating) return;
@@ -307,7 +308,7 @@ class _AttendanceState extends State<_Attendance>{
       setState((){position=null;message='Lokasi sudah kedaluwarsa. Periksa GPS kembali.';});
       return;
     }
-    if(simulating ? preview?['allowed']!=true : position==null){
+    if(simulating ? !previewAllowed : position==null){
       _UI.toast(context,'Periksa lokasi terlebih dahulu.');return;
     }
     setState(()=>busy=true);
@@ -325,7 +326,7 @@ class _AttendanceState extends State<_Attendance>{
     final dist=simulating?(preview?['distance_m'] as num?)?.toDouble():p!=null&&o!=null?Geolocator.distanceBetween(p.latitude,p.longitude,
       (o['latitude'] as num).toDouble(),(o['longitude'] as num).toDouble()):null;
     final radius=o==null?350.0:(o['radius_m'] as num).toDouble();
-    final allowed=simulating ? preview?['allowed']==true
+    final allowed=simulating ? previewAllowed
       : dist!=null && accuracy!=null && accuracy<=100 && dist+accuracy<=radius;
     return Scaffold(appBar:AppBar(title:const Text('Presensi GPS'),backgroundColor:_C.canvas),
       backgroundColor:_C.canvas,body:ListView(padding:const EdgeInsets.all(20),children:[
