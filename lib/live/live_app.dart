@@ -212,12 +212,52 @@ class _Action extends StatelessWidget{
           _UI.text(desc,size:11,color:_C.grey)])),const Icon(Icons.chevron_right_rounded,color:_C.grey)]))));
 }
 
+const _laptopDemo = bool.fromEnvironment('NADI_LAPTOP');
+const _modes = {
+  'actual': 'Lokasi aktual',
+  'inside': 'Dalam zona',
+  'outside': 'Luar zona',
+  'inaccurate': 'Akurasi rendah',
+};
+
+String _simulationNote(Map<String,dynamic> row) {
+  final parts = [if(row['check_in_demo']==1) 'masuk', if(row['check_out_demo']==1) 'pulang'];
+  return parts.isEmpty ? '' : 'SIMULASI GPS · ${parts.join(' dan ')}';
+}
+
 class _Attendance extends StatefulWidget{
   final LiveSession session;
   const _Attendance({required this.session});
   @override State<_Attendance> createState()=>_AttendanceState();
 }
 class _AttendanceState extends State<_Attendance>{
+  String mode = 'actual';
+  Map<String,dynamic>? preview;
+  bool get simulating => _laptopDemo && mode != 'actual';
+
+  Future<void> simulate() async {
+    if (busy || !simulating) return;
+    setState(() { busy = true; preview = null; message = 'Menghitung jarak di server…'; });
+    try {
+      await readOffice();
+      if (!mounted) return;
+      final result = await widget.session.api.call('POST','/api/attendance/simulation',
+        token:widget.session.token, body:{'scenario':mode});
+      if (!mounted) return;
+      setState(() {
+        preview = result;
+        office = _cast(result['office']);
+        message = result['allowed']==true
+          ? 'Simulasi diterima. Presensi baru tercatat setelah tombol check-in atau check-out ditekan.'
+          : 'Simulasi ditolak. ${result['reason']}.';
+      });
+    } catch (e) {
+      if (mounted) setState(() => message = e.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Position? position;
   Map<String,dynamic>? office,attendance;
   bool busy=false;
@@ -267,25 +307,59 @@ class _AttendanceState extends State<_Attendance>{
       setState((){position=null;message='Lokasi sudah kedaluwarsa. Periksa GPS kembali.';});
       return;
     }
-    if(position==null){_UI.toast(context,'Periksa GPS terlebih dahulu.');return;}
+    if(simulating ? preview?['allowed']!=true : position==null){
+      _UI.toast(context,'Periksa lokasi terlebih dahulu.');return;
+    }
     setState(()=>busy=true);
     try{
-      final r=await widget.session.api.call('POST','/api/attendance/$type',token:widget.session.token,body:{
+      final r=await widget.session.api.call('POST','/api/attendance/$type',token:widget.session.token,
+        body:simulating ? {'scenario':mode,'office_version':office!['updated_at']} : {
         'latitude':position!.latitude,'longitude':position!.longitude,'accuracy_m':position!.accuracy});
-      if(mounted){setState((){attendance=_cast(r['attendance']);position=null;message='Presensi tersimpan. Periksa GPS lagi untuk transaksi berikutnya.';});_UI.toast(context,'${type=='check-in'?'Check-in':'Check-out'} tersimpan di database.');}
+      if(mounted){setState((){attendance=_cast(r['attendance']);position=null;preview=null;message=simulating?'Simulasi tersimpan. Jalankan lagi untuk transaksi berikutnya.':'Presensi tersimpan. Periksa GPS lagi untuk transaksi berikutnya.';});_UI.toast(context,'${type=='check-in'?'Check-in':'Check-out'} tersimpan di database.');}
     }catch(e){if(mounted)_UI.toast(context,e.toString());}
     finally{if(mounted)setState(()=>busy=false);}
   }
   @override Widget build(BuildContext context){
     final p=position,o=office;
-    final dist=p!=null&&o!=null?Geolocator.distanceBetween(p.latitude,p.longitude,
+    final accuracy=simulating?(preview?['accuracy_m'] as num?)?.toDouble():p?.accuracy;
+    final dist=simulating?(preview?['distance_m'] as num?)?.toDouble():p!=null&&o!=null?Geolocator.distanceBetween(p.latitude,p.longitude,
       (o['latitude'] as num).toDouble(),(o['longitude'] as num).toDouble()):null;
     final radius=o==null?350.0:(o['radius_m'] as num).toDouble();
-    final allowed=dist!=null&&p!.accuracy<=100&&dist+p.accuracy<=radius;
+    final allowed=simulating ? preview?['allowed']==true
+      : dist!=null && accuracy!=null && accuracy<=100 && dist+accuracy<=radius;
     return Scaffold(appBar:AppBar(title:const Text('Presensi GPS'),backgroundColor:_C.canvas),
       backgroundColor:_C.canvas,body:ListView(padding:const EdgeInsets.all(20),children:[
-        _UI.title('Validasi lokasi kerja'),_UI.text('GPS perangkat • verifikasi juga di server',color:_C.grey,size:12),
-        const SizedBox(height:18),Container(height:215,decoration:BoxDecoration(borderRadius:BorderRadius.circular(20),
+        _UI.title('Validasi lokasi kerja'),
+        if (_laptopDemo) ...[
+          const SizedBox(height:12),
+          _UI.panel(Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            _UI.text('Sumber lokasi',weight:FontWeight.w800),
+            const SizedBox(height:8),
+            Wrap(spacing:8,runSpacing:6,children:[
+              for(final option in _modes.entries)
+                ChoiceChip(label:Text(option.value),selected:mode==option.key,
+                  onSelected:busy?null:(_){
+                    setState((){
+                      mode=option.key;
+                      preview=null;
+                      position=null;
+                      message=simulating?'Jalankan simulasi untuk memeriksa skenario.':'Tekan periksa GPS untuk membaca lokasi perangkat.';
+                    });
+                  }),
+            ]),
+            const SizedBox(height:8),
+            _UI.text(simulating?'SIMULASI GPS · Data latihan, tanpa lokasi perangkat.':'Lokasi aktual menggunakan izin lokasi browser.',
+              size:12,color:simulating?_C.amber:_C.grey,weight:FontWeight.w700),
+          ])),
+        ] else _UI.text('GPS perangkat • verifikasi juga di server',color:_C.grey,size:12),
+        const SizedBox(height:18),
+        if(simulating)
+          _UI.panel(Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            _UI.title(o?['name']?.toString()??'Zona kantor',size:16),
+            _UI.text('Radius ${radius.toStringAsFixed(0)} m · Batas akurasi 100 m'),
+            if(attendance!=null)_UI.text(attendance!['check_out_at']==null?'Sudah check-in hari ini':'Presensi hari ini sudah lengkap',color:_C.blue),
+          ]))
+        else Container(height:215,decoration:BoxDecoration(borderRadius:BorderRadius.circular(20),
           gradient:const LinearGradient(colors:[Color(0xFFF1F7FF),Color(0xFFE3EDF7)])),
           child:Stack(alignment:Alignment.center,children:[
             ...List.generate(4,(i)=>Positioned(left:(i+1)*50.0,top:0,bottom:0,child:Container(width:1,color:const Color(0xFFCEDEEC)))),
@@ -298,19 +372,19 @@ class _AttendanceState extends State<_Attendance>{
           ])),
         const SizedBox(height:18),_UI.title('Akurasi & keamanan',size:17),const SizedBox(height:11),
         Row(children:[_UI.stat('Jarak ke kantor',dist==null?'--':'${dist.toStringAsFixed(0)} m'),
-          const SizedBox(width:10),_UI.stat('Akurasi GPS',p==null?'--':'${p.accuracy.toStringAsFixed(0)} m',color:_C.green)]),
+          const SizedBox(width:10),_UI.stat('Akurasi GPS',accuracy==null?'--':'${accuracy.toStringAsFixed(0)} m',color:(accuracy??0)>100?_C.red:_C.green)]),
         const SizedBox(height:14),_UI.panel(Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          _UI.chip(allowed?'Lokasi dalam zona':'Belum memenuhi zona',bg:allowed?const Color(0xFFE4F5EE):const Color(0xFFFFF2D9),fg:allowed?_C.green:_C.amber),
-          if(dist!=null)...[
+          _UI.chip(dist==null?'Belum diperiksa':allowed?'Lokasi dalam zona':(accuracy??0)>100?'Akurasi rendah':'Di luar batas zona',bg:allowed?const Color(0xFFE4F5EE):const Color(0xFFFFF2D9),fg:allowed?_C.green:_C.amber),
+          if(dist!=null && accuracy!=null)...[
             const SizedBox(height:8),
-            _UI.text('Jarak + akurasi: ${(dist+position!.accuracy).toStringAsFixed(1)} m · radius ${radius.toStringAsFixed(0)} m',size:12),
-            if(!allowed)_UI.text(position!.accuracy>100?'Akurasi harus 100 m atau lebih baik.':'Posisi dan rentang akurasi belum sepenuhnya di dalam zona.',color:_C.amber,size:12),
+            _UI.text('Jarak + akurasi: ${(dist+accuracy).toStringAsFixed(1)} m · radius ${radius.toStringAsFixed(0)} m',size:12),
+            if(!allowed && !simulating)_UI.text(accuracy>100?'Akurasi harus 100 m atau lebih baik.':'Posisi dan rentang akurasi belum sepenuhnya di dalam zona.',color:_C.amber,size:12),
           ],
           const SizedBox(height:8),_UI.text(message,size:12,color:_C.grey),
         ])),const SizedBox(height:15),
-        _UI.bigButton(busy?'Memproses...':'Periksa GPS perangkat',busy?null:gps,icon:Icons.gps_fixed),
-        const SizedBox(height:10),_UI.bigButton('Check-in',busy||!allowed||attendance!=null?null:()=>action('check-in'),icon:Icons.login),
-        const SizedBox(height:10),_UI.bigButton('Check-out',busy||!allowed||attendance==null||attendance!['check_out_at']!=null?null:()=>action('check-out'),icon:Icons.logout,bg:_C.navy),
+        _UI.bigButton(busy?'Memproses...':simulating?'Jalankan simulasi':'Periksa GPS perangkat',busy?null:simulating?simulate:gps,icon:Icons.gps_fixed),
+        const SizedBox(height:10),_UI.bigButton(simulating?'Check-in simulasi':'Check-in',busy||!allowed||attendance!=null?null:()=>action('check-in'),icon:Icons.login),
+        const SizedBox(height:10),_UI.bigButton(simulating?'Check-out simulasi':'Check-out',busy||!allowed||attendance==null||attendance!['check_out_at']!=null?null:()=>action('check-out'),icon:Icons.logout,bg:_C.navy),
         const SizedBox(height:10),TextButton.icon(onPressed:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>_AttendanceHistory(session:widget.session))),icon:const Icon(Icons.history_rounded),label:const Text('Lihat riwayat presensi')),
         const SizedBox(height:10),_UI.text('Zona kantor contoh belum diverifikasi untuk pemakaian nyata. Akurasi GPS tidak membuktikan anti-spoofing.',size:11,color:_C.grey),
       ]));
@@ -354,6 +428,7 @@ class _AttendanceHistoryState extends State<_AttendanceHistory>{
                 Expanded(child:_UI.text('Pulang: ${_time(r['check_out_at'] as String?)}',size:12,color:_C.navy)),
               ]),
               const SizedBox(height:5),
+              if(_simulationNote(r).isNotEmpty)_UI.text(_simulationNote(r),color:_C.amber,weight:FontWeight.w700),
               _UI.text('Akurasi GPS masuk: ±${((r['check_in_accuracy'] as num?)??0).toStringAsFixed(0)} m',size:11,color:_C.grey),
             ])));
         }),
@@ -1244,6 +1319,7 @@ class _DailyAttendanceState extends State<_DailyAttendance> {
               crossAxisAlignment: CrossAxisAlignment.start, children: [
                 _UI.title("${row['name']} · ${row['employee_id']}", size: 15),
                 const SizedBox(height: 6),
+                if(_simulationNote(row).isNotEmpty)_UI.text(_simulationNote(row),color:_C.amber,weight:FontWeight.w700),
                 _UI.text("Masuk ${_time(row['check_in_at'])}   ·   Pulang ${_time(row['check_out_at'])} WIB"),
               ]))),
         ]);

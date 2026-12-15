@@ -39,7 +39,7 @@ async function main(){
   const file=resolve('server/data',process.argv.includes('--new')?'laptop-'+randomUUID()+'.sqlite':'laptop.sqlite');
   const web=createServer(serve);
   await new Promise((ok,fail)=>web.once('error',fail).listen(8311,host,ok));
-  const {server,db}=await start({port:3311,driver:'sqlite',dbFile:file});
+  const {server,db}=await start({port:3311,driver:'sqlite',dbFile:file,laptopDemo:true});
   const info=await (await fetch('http://127.0.0.1:3311/health')).json();
   if(info.storage!=='sqlite'||info.status!=='ok')throw Error('Server lokal belum siap.');
   console.log('NADI HRIS siap:',origin,'\nDatabase latihan:',file,'\nBiarkan jendela ini terbuka. Tekan Ctrl+C untuk berhenti.');

@@ -183,7 +183,19 @@ const queryUser = (db) => async (id) =>
     [id],
   );
 
-export function makeHandler(db, { firebase = firebaseBridge } = {}) {
+// Generate a point along a meridian toward the equator, even near a pole.
+function demoFix(scenario, loc) {
+  if (!['inside', 'outside', 'inaccurate'].includes(scenario)) throw err(422, 'Skenario tidak dikenal');
+  const meters = scenario === 'outside' ? loc.radius_m + 100 : 10;
+  const offset = meters / 6371000 * 180 / Math.PI;
+  return {
+    latitude: loc.latitude + (loc.latitude > 0 ? -offset : offset),
+    longitude: loc.longitude,
+    accuracy_m: scenario === 'inaccurate' ? 150 : 5,
+  };
+}
+
+export function makeHandler(db, { firebase = firebaseBridge, laptopDemo = false } = {}) {
   const getUser = queryUser(db);
 
   async function notifyUser(userId, title, body) {
@@ -429,10 +441,25 @@ export function makeHandler(db, { firebase = firebaseBridge } = {}) {
         return reply(res, 200, { attendance: rows }, origin);
       }
 
-      if ((path === '/api/attendance/check-in' || path === '/api/attendance/check-out') && method === 'POST') {
-        const b = await bodyJson(req);
+      if (laptopDemo && path === '/api/attendance/simulation' && method === 'POST') {
+        const { scenario } = await bodyJson(req);
         const loc = await office(db);
+        const fix = demoFix(scenario, loc);
+        const result = assessGeofence(fix.latitude, fix.longitude, fix.accuracy_m, loc);
+        return reply(res, 200, { scenario, office: loc, accuracy_m: fix.accuracy_m, ...result }, origin);
+      }
+
+      if ((path === '/api/attendance/check-in' || path === '/api/attendance/check-out') && method === 'POST') {
+        const payload = await bodyJson(req);
+        const simulated = Object.hasOwn(payload, 'scenario');
+        if (simulated && !laptopDemo) throw err(403, 'Simulasi hanya tersedia di demo laptop');
+        const loc = await office(db);
+        if (simulated && payload.office_version !== loc.updated_at) {
+          throw err(409, 'Zona kantor berubah. Jalankan simulasi kembali.');
+        }
+        const b = simulated ? demoFix(payload.scenario, loc) : payload;
         const result = assessGeofence(b.latitude, b.longitude, b.accuracy_m, loc);
+        if (simulated) result.scenario = payload.scenario;
         if (!result.allowed) throw err(422, result.reason + ` (perkiraan jarak ${result.distance_m} m)`);
         const today = jakartaDate();
         const current = await db.get('SELECT * FROM attendance WHERE user_id=? AND work_date=?', [
@@ -442,18 +469,19 @@ export function makeHandler(db, { firebase = firebaseBridge } = {}) {
         if (path.endsWith('check-in')) {
           if (current) throw err(409, 'Sudah check-in hari ini');
           const r = await db.run(
-            'INSERT INTO attendance(user_id,work_date,check_in_at,check_in_lat,check_in_lon,check_in_accuracy) VALUES(?,?,?,?,?,?)',
+            `INSERT INTO attendance(user_id,work_date,check_in_at,check_in_lat,check_in_lon,check_in_accuracy${simulated ? ',check_in_demo' : ''})
+             VALUES(?,?,?,?,?,?${simulated ? ',1' : ''})`,
             [u.id, today, now(), b.latitude, b.longitude, b.accuracy_m],
           );
-          await audit(db, u.id, 'check_in', 'attendance', r.lastInsertRowid, result);
+          await audit(db, u.id, simulated ? 'check_in_simulasi' : 'check_in', 'attendance', r.lastInsertRowid, result);
         } else {
           if (!current) throw err(409, 'Belum melakukan check-in hari ini');
           if (current.check_out_at) throw err(409, 'Sudah check-out hari ini');
           await db.run(
-            'UPDATE attendance SET check_out_at=?,check_out_lat=?,check_out_lon=?,check_out_accuracy=? WHERE id=?',
+            `UPDATE attendance SET check_out_at=?,check_out_lat=?,check_out_lon=?,check_out_accuracy=?${simulated ? ',check_out_demo=1' : ''} WHERE id=?`,
             [now(), b.latitude, b.longitude, b.accuracy_m, current.id],
           );
-          await audit(db, u.id, 'check_out', 'attendance', current.id, result);
+          await audit(db, u.id, simulated ? 'check_out_simulasi' : 'check_out', 'attendance', current.id, result);
         }
         const saved = await db.get('SELECT * FROM attendance WHERE user_id=? AND work_date=?', [u.id, today]);
         return reply(res, 200, { attendance: saved, geofence: result }, origin);
@@ -616,6 +644,7 @@ export function makeHandler(db, { firebase = firebaseBridge } = {}) {
         if (!validDate(date)) throw err(422, 'Tanggal tidak valid');
         const attendance = await db.all(
           `SELECT u.name,u.employee_id,a.work_date,a.check_in_at,a.check_out_at,a.check_in_accuracy
+           ${laptopDemo ? ',a.check_in_demo,a.check_out_demo' : ''}
            FROM attendance a JOIN users u ON u.id=a.user_id
            WHERE a.work_date=? ORDER BY a.check_in_at DESC`, [date]);
         return reply(res, 200, { date, attendance }, origin);
@@ -776,14 +805,26 @@ export async function start({
   driver = undefined,
   mysql = undefined,
   firebase = firebaseBridge,
+  laptopDemo = false,
 } = {}) {
   if (isProd && process.env.NADI_DEMO_SEED === '1') {
     throw new Error('Demo seeding dilarang pada production');
   }
-  const db = await createDb({ driver, file: dbFile, mysql });
-  if (!isProd && process.env.NADI_DEMO_SEED !== '0') await seedDemo(db);
-  const server = http.createServer(makeHandler(db, { firebase }));
   const host = process.env.NADI_HOST || '127.0.0.1';
+  if (laptopDemo && (isProd || host !== '127.0.0.1' || driver !== 'sqlite')) {
+    throw new Error('Demo laptop memerlukan SQLite lokal dalam mode pengembangan');
+  }
+  const db = await createDb({ driver, file: dbFile, mysql });
+  if (laptopDemo) {
+    const columns = await db.all('PRAGMA table_info(attendance)');
+    for (const column of ['check_in_demo', 'check_out_demo']) {
+      if (!columns.some(c => c.name === column)) {
+        await db.run(`ALTER TABLE attendance ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+      }
+    }
+  }
+  if (!isProd && process.env.NADI_DEMO_SEED !== '0') await seedDemo(db);
+  const server = http.createServer(makeHandler(db, { firebase, laptopDemo }));
   return new Promise((resolveStart) =>
     server.listen(port, host, () =>
       resolveStart({ server, db, host, port: server.address().port, driver: db.driver }),

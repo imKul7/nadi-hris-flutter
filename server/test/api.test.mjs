@@ -309,3 +309,53 @@ test('HRD reads a saved check-in by date without exposing coordinates', async ()
   assert.ok(rows.some(r=>r.check_in_at===record.attendance.check_in_at));
   assert.ok(rows.every(r=>!('check_in_lat' in r)));
 });
+
+test('regular server refuses simulation, including mixed payloads', async () => {
+  const token = await login('raka@nadi.test');
+  const body = {scenario:'inside',latitude:0,longitude:0,accuracy_m:1};
+  assert.equal((await request('POST','/api/attendance/simulation',token,body)).status,404);
+  assert.equal((await request('POST','/api/attendance/check-in',token,body)).status,403);
+});
+
+test('laptop scenarios use current radius, reject invalid fixes and mark both events', async () => {
+  const previous = url;
+  const demo = await start({dbFile:':memory:',driver:'sqlite',laptopDemo:true,port:0});
+  url='http://127.0.0.1:'+demo.port;
+  try {
+    const k=await login('raka@nadi.test'), hr=await login('nadia@nadi.test');
+    const preview=(scenario)=>request('POST','/api/attendance/simulation',k,{scenario});
+    const submit=(p,type='check-in')=>request('POST','/api/attendance/'+type,k,{
+      scenario:p.scenario,office_version:p.office.updated_at,
+    });
+    assert.equal((await preview('unknown')).status,422);
+    const old=await preview('inside');
+    for(const radius_m of [30,350,5000]){
+      assert.equal((await request('PATCH','/api/office',hr,{name:'Demo',latitude:-6,longitude:107,radius_m})).status,200);
+      const outside=await preview('outside'), inaccurate=await preview('inaccurate');
+      assert.equal(outside.distance_m,radius_m+100);
+      assert.equal(inaccurate.accuracy_m,150);
+      for (const p of [outside,inaccurate]){
+        assert.equal(p.allowed,false);
+        assert.equal((await submit(p)).status,422);
+      }
+    }
+    assert.equal((await submit(old)).status,409);
+    const valid=await preview('inside');
+    assert.equal(valid.allowed,true);
+    assert.equal(valid.distance_m,10);
+    assert.equal((await request('GET','/api/attendance',k)).attendance.length,0);
+    assert.equal((await submit(valid)).attendance.check_in_demo,1);
+    assert.equal((await submit(valid)).status,409);
+    assert.equal((await submit(valid,'check-out')).attendance.check_out_demo,1);
+    for(const [path,token] of [['/api/attendance',k],['/api/hrd/attendance',hr]]){
+      const row=(await request('GET',path,token)).attendance[0];
+      assert.equal(row.check_in_demo,1);
+      assert.equal(row.check_out_demo,1);
+    }
+    assert.equal((await request('GET','/api/audit',hr)).logs.filter(l=>l.action.endsWith('_simulasi')).length,2);
+  }finally{
+    url=previous;
+    await new Promise(done=>demo.server.close(done));
+    await demo.db.close();
+  }
+});
