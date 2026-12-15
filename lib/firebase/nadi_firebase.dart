@@ -10,6 +10,13 @@ import 'package:google_sign_in/google_sign_in.dart';
 
 import '../live/api.dart';
 
+class NadiAuthException implements Exception {
+  final String message;
+  const NadiAuthException(this.message);
+  @override
+  String toString() => message;
+}
+
 /// Optional Firebase provider. Offline demo and local REST password login work
 /// without Firebase configuration. Run FlutterFire CLI before enabling.
 class NadiFirebase {
@@ -24,6 +31,10 @@ class NadiFirebase {
 
   static bool initialized = false;
   static bool _googleInitialized = false;
+  static String? _registeredFcmToken;
+  static StreamSubscription<String>? _tokenRefreshSub;
+
+  static String? get registeredFcmToken => _registeredFcmToken;
 
   static Future<void> initialize() async {
     if (!enabled) return;
@@ -54,75 +65,138 @@ class NadiFirebase {
   }
 
   static Future<LiveSession> _exchange(User? user) async {
-    if (user == null) {
-      throw StateError('Login Firebase tidak menghasilkan pengguna.');
+    try {
+      if (user == null) {
+        throw const NadiAuthException('Login Firebase tidak menghasilkan pengguna.');
+      }
+      await user.reload();
+      final refreshed = FirebaseAuth.instance.currentUser;
+      if (refreshed == null) {
+        throw const NadiAuthException('Sesi Firebase tidak tersedia setelah penyegaran.');
+      }
+      if (!refreshed.emailVerified) {
+        throw const NadiAuthException('Verifikasi email lewat tautan Firebase terlebih dahulu.');
+      }
+      final idToken = await refreshed.getIdToken(true);
+      if (idToken == null || idToken.isEmpty) {
+        throw const NadiAuthException('Firebase ID token tidak tersedia.');
+      }
+      final data = await NadiApi().call(
+        'POST',
+        '/api/auth/firebase',
+        body: {'id_token': idToken},
+      );
+      final session = LiveSession(
+        api: NadiApi(),
+        token: data['token'] as String,
+        user: (data['user'] as Map).cast<String, dynamic>(),
+      );
+      unawaited(registerNotifications(session));
+      return session;
+    } catch (_) {
+      await logout();
+      rethrow;
     }
-    await user.reload();
-    if (!FirebaseAuth.instance.currentUser!.emailVerified) {
-      throw StateError('Verifikasi email lewat tautan Firebase terlebih dahulu.');
+  }
+
+  static String _friendlyAuthError(FirebaseAuthException e) => switch (e.code) {
+        'invalid-email' => 'Format email tidak valid.',
+        'user-disabled' => 'Akun Firebase ini sedang dinonaktifkan.',
+        'user-not-found' ||
+        'wrong-password' ||
+        'invalid-credential' =>
+          'Email atau kata sandi Firebase tidak sesuai.',
+        'email-already-in-use' => 'Email tersebut sudah terdaftar di Firebase.',
+        'weak-password' => 'Kata sandi terlalu lemah. Gunakan minimal 6 karakter.',
+        'too-many-requests' => 'Terlalu banyak percobaan. Coba lagi beberapa saat.',
+        'network-request-failed' => 'Koneksi internet bermasalah. Periksa jaringan perangkat.',
+        _ => 'Autentikasi Firebase gagal (${e.code}). Silakan coba lagi.',
+      };
+
+  static Future<void> _ensureGoogleInitialized() async {
+    if (_googleInitialized) return;
+    if (googleWebClientId.isEmpty) {
+      throw const NadiAuthException(
+        'Konfigurasi Google Web Client ID belum tersedia pada aplikasi.',
+      );
     }
-    final idToken = await FirebaseAuth.instance.currentUser!.getIdToken(true);
-    if (idToken == null || idToken.isEmpty) {
-      throw StateError('Firebase ID token tidak tersedia.');
-    }
-    final data = await NadiApi().call(
-      'POST',
-      '/api/auth/firebase',
-      body: {'id_token': idToken},
+    await GoogleSignIn.instance.initialize(
+      serverClientId: googleWebClientId,
     );
-    final session = LiveSession(
-      api: NadiApi(),
-      token: data['token'] as String,
-      user: (data['user'] as Map).cast<String, dynamic>(),
-    );
-    unawaited(registerNotifications(session));
-    return session;
+    _googleInitialized = true;
   }
 
   static Future<LiveSession> loginEmail(String email, String password) async {
     requireReady();
-    final credential = await FirebaseAuth.instance
-        .signInWithEmailAndPassword(email: email, password: password);
-    return _exchange(credential.user);
+    try {
+      final credential = await FirebaseAuth.instance
+          .signInWithEmailAndPassword(email: email, password: password);
+      return await _exchange(credential.user);
+    } on FirebaseAuthException catch (e) {
+      throw NadiAuthException(_friendlyAuthError(e));
+    }
   }
 
   static Future<LiveSession> loginGoogle() async {
     requireReady();
     UserCredential credential;
-    if (kIsWeb) {
-      credential = await FirebaseAuth.instance.signInWithPopup(
-        GoogleAuthProvider(),
-      );
-    } else {
-      if (!_googleInitialized) {
-        await GoogleSignIn.instance.initialize(
-          serverClientId: googleWebClientId.isEmpty ? null : googleWebClientId,
+    try {
+      if (kIsWeb) {
+        credential = await FirebaseAuth.instance.signInWithPopup(
+          GoogleAuthProvider(),
         );
-        _googleInitialized = true;
+      } else {
+        await _ensureGoogleInitialized();
+        final googleUser = await GoogleSignIn.instance.authenticate();
+        final googleToken = googleUser.authentication.idToken;
+        if (googleToken == null || googleToken.isEmpty) {
+          throw const NadiAuthException(
+            'Token Google tidak diterima. Periksa konfigurasi OAuth dan SHA-1 aplikasi.',
+          );
+        }
+        credential = await FirebaseAuth.instance.signInWithCredential(
+          GoogleAuthProvider.credential(idToken: googleToken),
+        );
       }
-      final googleUser = await GoogleSignIn.instance.authenticate();
-      final googleToken = googleUser.authentication.idToken;
-      if (googleToken == null) {
-        throw StateError('Google ID token kosong. Periksa konfigurasi SHA-1 dan OAuth.');
+    } on GoogleSignInException catch (e) {
+      final desc = (e.description ?? '').toLowerCase();
+      if (e.code == GoogleSignInExceptionCode.canceled) {
+        if (desc.contains('reauth') || desc.contains('[16]')) {
+          throw const NadiAuthException(
+            'Autentikasi Google ditolak oleh Google Play Services (reauth gagal). '
+            'Pastikan akun Google aktif di perangkat dan konfigurasi Android OAuth / SHA-1 sudah sesuai.',
+          );
+        }
+        throw const NadiAuthException('Masuk dengan Google dibatalkan.');
       }
-      credential = await FirebaseAuth.instance.signInWithCredential(
-        GoogleAuthProvider.credential(idToken: googleToken),
+      throw NadiAuthException(
+        'Gagal masuk dengan Google (${e.code.name}). Periksa koneksi dan coba lagi.',
       );
+    } on FirebaseAuthException catch (e) {
+      throw NadiAuthException(_friendlyAuthError(e));
     }
     return _exchange(credential.user);
   }
 
   static Future<void> registerEmail(String email, String password) async {
     requireReady();
-    final result = await FirebaseAuth.instance
-        .createUserWithEmailAndPassword(email: email, password: password);
-    await result.user?.sendEmailVerification();
-    await FirebaseAuth.instance.signOut();
+    try {
+      final result = await FirebaseAuth.instance
+          .createUserWithEmailAndPassword(email: email, password: password);
+      await result.user?.sendEmailVerification();
+      await FirebaseAuth.instance.signOut();
+    } on FirebaseAuthException catch (e) {
+      throw NadiAuthException(_friendlyAuthError(e));
+    }
   }
 
   static Future<void> resetPassword(String email) async {
     requireReady();
-    await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
+    try {
+      await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
+    } on FirebaseAuthException catch (e) {
+      throw NadiAuthException(_friendlyAuthError(e));
+    }
   }
 
   static Future<void> registerNotifications(LiveSession session) async {
@@ -130,23 +204,61 @@ class NadiFirebase {
     try {
       final firebaseUser = FirebaseAuth.instance.currentUser;
       if (firebaseUser == null) return;
+      final expectedUid = firebaseUser.uid;
       final settings = await FirebaseMessaging.instance.requestPermission();
       if (settings.authorizationStatus != AuthorizationStatus.authorized &&
           settings.authorizationStatus != AuthorizationStatus.provisional) {
         return;
       }
       final token = await FirebaseMessaging.instance.getToken();
-      if (token != null) {
+      if (token != null &&
+          FirebaseAuth.instance.currentUser?.uid == expectedUid) {
         await session.api.call('POST', '/api/me/fcm-token',
             token: session.token, body: {'token': token});
+        _registeredFcmToken = token;
       }
+      await _tokenRefreshSub?.cancel();
+      _tokenRefreshSub = FirebaseMessaging.instance.onTokenRefresh.listen(
+        (newToken) async {
+          if (FirebaseAuth.instance.currentUser?.uid != expectedUid) return;
+          try {
+            await session.api.call('POST', '/api/me/fcm-token',
+                token: session.token, body: {'token': newToken});
+            _registeredFcmToken = newToken;
+          } catch (e) {
+            debugPrint('NADI FCM token refresh gagal: $e');
+          }
+        },
+      );
     } catch (e) {
       debugPrint('NADI Firebase push belum aktif: $e');
     }
   }
 
+  static StreamSubscription<RemoteMessage>? listenForegroundMessages(
+    void Function(String title, String body) onMessage,
+  ) {
+    if (!initialized || kIsWeb) return null;
+    return FirebaseMessaging.onMessage.listen((message) {
+      final title = message.notification?.title ?? 'Notifikasi NADI HRIS';
+      final body = message.notification?.body ?? '';
+      onMessage(title, body);
+    });
+  }
+
   static Future<void> logout() async {
-    if (initialized) await FirebaseAuth.instance.signOut();
+    await _tokenRefreshSub?.cancel();
+    _tokenRefreshSub = null;
+    _registeredFcmToken = null;
+    if (!initialized) return;
+    try {
+      if (!kIsWeb && _googleInitialized) {
+        await GoogleSignIn.instance.signOut();
+      }
+    } catch (e) {
+      debugPrint('NADI Google signOut gagal: $e');
+    }
+    await FirebaseAuth.instance.signOut();
   }
 }
 
@@ -189,12 +301,58 @@ class FirebaseNotificationInbox extends StatelessWidget {
           separatorBuilder: (context, index) => const SizedBox(height: 8),
           itemBuilder: (context, index) {
             final item = records[index].data();
+            final createdRaw = (item['created_at'] ?? '').toString();
+            String formattedTime = '';
+            if (createdRaw.isNotEmpty) {
+              try {
+                final dt = DateTime.parse(createdRaw).toLocal();
+                formattedTime =
+                    '${dt.day.toString().padLeft(2, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.year} '
+                    '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+              } catch (_) {}
+            }
+            final unread = item['is_read'] != true;
             return Card(
               child: ListTile(
                 leading: const Icon(Icons.notifications_outlined,
                     color: Color(0xFF245BE8)),
-                title: Text((item['title'] ?? 'Notifikasi').toString()),
-                subtitle: Text((item['body'] ?? '').toString()),
+                title: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        (item['title'] ?? 'Notifikasi').toString(),
+                        style: TextStyle(
+                          fontWeight: unread ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    if (unread)
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFF245BE8),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                  ],
+                ),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text((item['body'] ?? '').toString()),
+                    if (formattedTime.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        formattedTime,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Color(0xFF71849A),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             );
           },

@@ -80,11 +80,24 @@ nadi_hris/
 
 ```powershell
 cd nadi_hris\server
+npm install
 npm test
 npm start
 ```
 
-Server: `http://localhost:3000`. SQLite akan dibuat otomatis dalam `server/data/nadi.sqlite` (diabaikan `.gitignore`). Tidak perlu `npm install` karena API menggunakan modul bawaan Node 22.
+Server: `http://localhost:3000`. Secara default backend memakai SQLite (`server/data/nadi.sqlite`, diabaikan `.gitignore`) untuk pengujian lokal/CI. Untuk menjalankan dengan **MySQL (Laragon)**, atur variabel environment sebelum `npm start`:
+
+```powershell
+$env:NADI_DB_DRIVER="mysql"
+$env:MYSQL_HOST="127.0.0.1"
+$env:MYSQL_PORT="3306"
+$env:MYSQL_USER="root"
+$env:MYSQL_PASSWORD=""
+$env:MYSQL_DATABASE="nadi_hris"
+npm start
+```
+
+Jalankan `npm install` pada folder `server/` agar dependensi `firebase-admin` dan `mysql2` terpasang.
 
 **Terminal 2 — Flutter**
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'api.dart';
@@ -25,17 +26,44 @@ class LiveApp extends StatefulWidget {
 class _LiveAppState extends State<LiveApp> {
   int tab=0;
   int revision=0;
+  StreamSubscription<dynamic>? _fcmSub;
+  @override
+  void initState() {
+    super.initState();
+    _fcmSub = NadiFirebase.listenForegroundMessages((title, body) {
+      if (!mounted) return;
+      _UI.toast(context, body.isEmpty ? title : '$title — $body');
+      refresh();
+    });
+  }
+  @override
+  void dispose() {
+    _fcmSub?.cancel();
+    super.dispose();
+  }
   void refresh(){if(mounted)setState(()=>revision++);}
   void changeTab(int index){setState(()=>tab=index);}
   void go(Widget page){Navigator.of(context).push(MaterialPageRoute(builder:(_)=>page)).then((_)=>refresh());}
   @override Widget build(BuildContext context){
     final s=widget.session;
     final pages=<Widget>[
-      if(s.role=='hrd') _HrdHome(session:s,onOpen:go) else _Dashboard(session:s,onOpen:go,onTab:changeTab),
+      if(s.role=='hrd') _HrdHome(session:s,onOpen:go,revision:revision) else _Dashboard(session:s,onOpen:go,onTab:changeTab,revision:revision),
       _Requests(session:s,onCreate:()=>changeTab(2),revision:revision),
       _Apply(session:s,onSuccess:()=>changeTab(1)),
       _Schedule(session:s,revision:revision),
-      _Profile(session:s,onLogout:() async {try{await s.api.call('POST','/api/logout',token:s.token);}catch(_){ }await NadiFirebase.logout();widget.onLogout();}),
+      _Profile(session:s,onLogout:() async {
+        final fcmToken = NadiFirebase.registeredFcmToken;
+        try {
+          await s.api.call(
+            'POST',
+            '/api/logout',
+            token: s.token,
+            body: fcmToken != null ? {'fcm_token': fcmToken} : null,
+          );
+        } catch (_) {}
+        await NadiFirebase.logout();
+        widget.onLogout();
+      }),
     ];
     const labels=['Beranda','Riwayat','Pengajuan','Jadwal','Profil'];
     const icons=[Icons.home_outlined,Icons.history_rounded,Icons.description_outlined,Icons.calendar_month_outlined,Icons.person_outline];
@@ -44,18 +72,18 @@ class _LiveAppState extends State<LiveApp> {
       body: SafeArea(child:AnimatedSwitcher(duration:const Duration(milliseconds:230),switchInCurve:Curves.easeOutCubic,
         transitionBuilder:(child,animation)=>FadeTransition(opacity:animation,child:SlideTransition(
           position:Tween<Offset>(begin:const Offset(.035,.012),end:Offset.zero).animate(animation),child:child)),
-        child:KeyedSubtree(key:ValueKey('$tab-$revision'),child:pages[tab]))),
+        child:KeyedSubtree(key:ValueKey(tab),child:pages[tab]))),
       bottomNavigationBar:SafeArea(top:false,child:Container(
         decoration:const BoxDecoration(color:Colors.white,border:Border(top:BorderSide(color:_C.line))),
-        padding:const EdgeInsets.fromLTRB(5,5,5,5),height:69,
+        padding:const EdgeInsets.fromLTRB(5,4,5,4),height:70,
         child:Row(children:List.generate(5,(i)=>Expanded(child:InkWell(
           key:Key('live_tab_$i'),borderRadius:BorderRadius.circular(14),onTap:()=>changeTab(i),
-          child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
+          child:Column(mainAxisAlignment:MainAxisAlignment.center,mainAxisSize:MainAxisSize.min,children:[
             AnimatedContainer(duration:const Duration(milliseconds:210),curve:Curves.easeOut,
-              padding:const EdgeInsets.symmetric(horizontal:14,vertical:4),
+              padding:const EdgeInsets.symmetric(horizontal:10,vertical:3),
               decoration:BoxDecoration(color:tab==i?const Color(0xFFE8EFFF):Colors.transparent,borderRadius:BorderRadius.circular(12)),
-              child:Icon(tab==i?active[i]:icons[i],size:21,color:tab==i?_C.navy:_C.grey)),
-            const SizedBox(height:3),Text(labels[i],style:TextStyle(fontSize:10,fontWeight:tab==i?FontWeight.w800:FontWeight.w500,
+              child:Icon(tab==i?active[i]:icons[i],size:20,color:tab==i?_C.navy:_C.grey)),
+            const SizedBox(height:2),Text(labels[i],maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:10,fontWeight:tab==i?FontWeight.w800:FontWeight.w500,
               color:tab==i?_C.navy:_C.grey)),
           ]))))))),
     );
@@ -71,8 +99,9 @@ class _UI {
     border:Border.all(color:color==Colors.white?_C.line:color)),child:child);
   static Widget bigButton(String label,VoidCallback? onTap,{IconData? icon,Color bg=_C.blue})=>SizedBox(width:double.infinity,height:48,
     child:FilledButton(onPressed:onTap,style:FilledButton.styleFrom(backgroundColor:bg,
-      shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(12))),child:Row(mainAxisAlignment:MainAxisAlignment.center,
-      children:[if(icon!=null)...[Icon(icon,size:18),const SizedBox(width:8)],Text(label,style:const TextStyle(fontWeight:FontWeight.w700))])));
+      padding:const EdgeInsets.symmetric(horizontal:12),
+      shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(12))),child:Row(mainAxisAlignment:MainAxisAlignment.center,mainAxisSize:MainAxisSize.min,
+      children:[if(icon!=null)...[Icon(icon,size:18),const SizedBox(width:8)],Flexible(child:Text(label,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700)))])));
   static Widget stat(String caption,String value,{Color color=_C.blue})=>Expanded(child:panel(Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
     Icon(Icons.insights_outlined,color:color,size:20),const SizedBox(height:6),title(value,size:23),
     text(caption,size:11,color:_C.grey)])));
@@ -109,7 +138,7 @@ class _Load extends StatefulWidget {
 class _LoadState extends State<_Load>{
   late Future<Map<String,dynamic>> future;
   @override void initState(){super.initState();future=widget.get();}
-  @override void didUpdateWidget(covariant _Load old){super.didUpdateWidget(old);if(old.revision!=widget.revision||old.get!=widget.get)future=widget.get();}
+  @override void didUpdateWidget(covariant _Load old){super.didUpdateWidget(old);if(old.revision!=widget.revision)future=widget.get();}
   @override Widget build(BuildContext context)=>FutureBuilder<Map<String,dynamic>>(future:future,builder:(context,s){
     if(s.connectionState!=ConnectionState.done)return _UI.loading();
     if(s.hasError)return _UI.error(s.error.toString(),()=>setState(()=>future=widget.get()));
@@ -124,7 +153,8 @@ class _Dashboard extends StatefulWidget {
   final LiveSession session;
   final void Function(Widget) onOpen;
   final void Function(int) onTab;
-  const _Dashboard({required this.session,required this.onOpen,required this.onTab});
+  final int revision;
+  const _Dashboard({required this.session,required this.onOpen,required this.onTab,this.revision=0});
   @override State<_Dashboard> createState()=>_DashboardState();
 }
 class _DashboardState extends State<_Dashboard>{
@@ -135,7 +165,7 @@ class _DashboardState extends State<_Dashboard>{
     final dashboard=await s.api.call('GET','/api/dashboard',token:s.token);
     return {'attendance':today['attendance'],'stats':dashboard['stats']};
   }
-  @override Widget build(BuildContext context)=>_Load(get:load,revision:version,builder:(data){
+  @override Widget build(BuildContext context)=>_Load(get:load,revision:version+widget.revision,builder:(data){
     final s=widget.session;final at=data['attendance'];final stats=_cast(data['stats']);
     return _Page(title:'Selamat bekerja,',caption:'Satu ritme. Untuk seluruh tim.',children:[
       _UI.title('${s.name.split(' ').first}.',size:25),const SizedBox(height:12),
@@ -152,9 +182,13 @@ class _DashboardState extends State<_Dashboard>{
         ])),const SizedBox(height:22),
       _UI.title('Ringkasan kerja',size:17),const SizedBox(height:12),
       Row(children:[_UI.stat('Presensi hari ini', '${stats['attendance_today']??0}',color:_C.blue),
-        const SizedBox(width:10),_UI.stat('Pengajuan menunggu','${stats['pending_requests']??0}',color:_C.red)]),
+        const SizedBox(width:10),_UI.stat(
+          ['manajer','kepala_departemen'].contains(s.role)?'Perlu persetujuan':'Pengajuan saya',
+          '${['manajer','kepala_departemen'].contains(s.role)?(stats['pending_approvals']??stats['pending_requests']??0):(stats['my_pending_requests']??stats['pending_requests']??0)}',
+          color:_C.red)]),
       const SizedBox(height:22),_UI.title('Aksi cepat',size:17),const SizedBox(height:10),
-      _Action(Icons.add_circle_outline,'Buat pengajuan','Cuti, izin, sakit, dan lembur',()=>widget.onTab(2)),
+      _Action(Icons.history_toggle_off,'Riwayat presensi','Catatan check-in & check-out dari database',()=>widget.onOpen(_AttendanceHistory(session:s))),
+      const SizedBox(height:10),_Action(Icons.add_circle_outline,'Buat pengajuan','Cuti, izin, sakit, dan lembur',()=>widget.onTab(2)),
       if(['manajer','kepala_departemen','hrd'].contains(s.role)) ...[
         const SizedBox(height:10),_Action(Icons.fact_check_outlined,'Pusat persetujuan','Keputusan sesuai tingkat otorisasi',
           ()=>widget.onOpen(_Approvals(session:s))),
@@ -194,18 +228,31 @@ class _AttendanceState extends State<_Attendance>{
     if(mounted)setState((){office=_cast(o['office']);attendance=a['attendance']==null?null:_cast(a['attendance']);});
   }catch(e){if(mounted)setState(()=>message=e.toString());}}
   Future<void> gps()async{
+    if(busy)return;
     setState(()=>busy=true);
     try{
       if(!await Geolocator.isLocationServiceEnabled())throw Exception('Layanan lokasi HP belum aktif');
       var perm=await Geolocator.checkPermission();
       if(perm==LocationPermission.denied)perm=await Geolocator.requestPermission();
       if(perm==LocationPermission.denied||perm==LocationPermission.deniedForever)throw Exception('Izin lokasi belum diberikan');
-      final p=await Geolocator.getCurrentPosition(locationSettings:const LocationSettings(accuracy:LocationAccuracy.high,timeLimit:Duration(seconds:20)));
-      if(mounted)setState((){position=p;message='Lokasi GPS diperbarui. Akurasi ±${p.accuracy.toStringAsFixed(0)} m.';});
+      Position? p;
+      try {
+        p=await Geolocator.getCurrentPosition(locationSettings:const LocationSettings(accuracy:LocationAccuracy.high,timeLimit:Duration(seconds:20)));
+      } on TimeoutException {
+        p=await Geolocator.getLastKnownPosition();
+        if (p==null) {
+          throw Exception('Waktu tunggu GPS habis. Pastikan layanan lokasi aktif atau kirim ulang koordinat GPS.');
+        }
+        if (DateTime.now().difference(p.timestamp).abs() > const Duration(minutes: 2)) {
+          throw Exception('Lokasi GPS terakhir sudah kedaluwarsa (>2 menit). Aktifkan GPS dan coba lagi.');
+        }
+      }
+      if(mounted)setState((){position=p;message='Lokasi GPS diperbarui. Akurasi ±${p!.accuracy.toStringAsFixed(0)} m.';});
     }catch(e){if(mounted)setState(()=>message=e.toString());}
     finally{if(mounted)setState(()=>busy=false);}
   }
   Future<void> action(String type)async{
+    if(busy)return;
     if(position==null){_UI.toast(context,'Periksa GPS terlebih dahulu.');return;}
     setState(()=>busy=true);
     try{
@@ -245,9 +292,56 @@ class _AttendanceState extends State<_Attendance>{
         _UI.bigButton(busy?'Memproses...':'Periksa GPS perangkat',busy?null:gps,icon:Icons.gps_fixed),
         const SizedBox(height:10),_UI.bigButton('Check-in',busy||!allowed||attendance!=null?null:()=>action('check-in'),icon:Icons.login),
         const SizedBox(height:10),_UI.bigButton('Check-out',busy||!allowed||attendance==null||attendance!['check_out_at']!=null?null:()=>action('check-out'),icon:Icons.logout,bg:_C.navy),
-        const SizedBox(height:15),_UI.text('Zona kantor contoh belum diverifikasi untuk pemakaian nyata. Akurasi GPS tidak membuktikan anti-spoofing.',size:11,color:_C.grey),
+        const SizedBox(height:10),TextButton.icon(onPressed:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>_AttendanceHistory(session:widget.session))),icon:const Icon(Icons.history_rounded),label:const Text('Lihat riwayat presensi')),
+        const SizedBox(height:10),_UI.text('Zona kantor contoh belum diverifikasi untuk pemakaian nyata. Akurasi GPS tidak membuktikan anti-spoofing.',size:11,color:_C.grey),
       ]));
   }
+}
+
+class _AttendanceHistory extends StatefulWidget{
+  final LiveSession session;
+  const _AttendanceHistory({required this.session});
+  @override State<_AttendanceHistory> createState()=>_AttendanceHistoryState();
+}
+class _AttendanceHistoryState extends State<_AttendanceHistory>{
+  int v=0;
+  Future<Map<String,dynamic>> load()=>widget.session.api.call('GET','/api/attendance',token:widget.session.token);
+  @override Widget build(BuildContext context)=>Scaffold(
+    backgroundColor:_C.canvas,
+    appBar:AppBar(title:const Text('Riwayat presensi'),backgroundColor:_C.canvas),
+    body:_Load(get:load,revision:v,builder:(d){
+      final rows=_rows(d['attendance']);
+      return _Page(title:'Catatan kehadiran',caption:'Data presensi tersimpan di database',children:[
+        _UI.panel(Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          _UI.chip('RIWAYAT PRESENSI',bg:const Color(0xFFDEE9FF)),
+          const SizedBox(height:12),_UI.title('${rows.length} hari tercatat',size:20),
+          const SizedBox(height:5),_UI.text('Menampilkan hingga 60 catatan terakhir',size:12,color:_C.grey),
+        ])),
+        const SizedBox(height:17),
+        if(rows.isEmpty)_UI.panel(_UI.text('Belum ada riwayat presensi tercatat.',color:_C.grey))
+        else ...rows.map((r){
+          final checkedOut=r['check_out_at']!=null;
+          return Padding(padding:const EdgeInsets.only(bottom:10),child:_UI.panel(Column(
+            crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Row(children:[
+                Expanded(child:_UI.text(r['work_date'].toString(),weight:FontWeight.w800)),
+                _UI.chip(checkedOut?'Lengkap':'Belum check-out',
+                  bg:checkedOut?const Color(0xFFE4F5EE):const Color(0xFFFFF2D9),
+                  fg:checkedOut?_C.green:_C.amber),
+              ]),
+              const SizedBox(height:9),
+              Row(children:[
+                Expanded(child:_UI.text('Masuk: ${_time(r['check_in_at'] as String?)}',size:12,color:_C.navy)),
+                Expanded(child:_UI.text('Pulang: ${_time(r['check_out_at'] as String?)}',size:12,color:_C.navy)),
+              ]),
+              const SizedBox(height:5),
+              _UI.text('Akurasi GPS masuk: ±${((r['check_in_accuracy'] as num?)??0).toStringAsFixed(0)} m',size:11,color:_C.grey),
+            ])));
+        }),
+        TextButton.icon(onPressed:()=>setState(()=>v++),icon:const Icon(Icons.refresh),label:const Text('Segarkan riwayat')),
+      ]);
+    }),
+  );
 }
 
 class _Apply extends StatefulWidget {
@@ -262,9 +356,10 @@ class _ApplyState extends State<_Apply>{
   Future<void> date(bool start)async{
     final result=await showDatePicker(context:context,initialDate:start?from:to,
       firstDate:DateTime(2024),lastDate:DateTime(2035));
-    if(result!=null)setState((){if(start){from=result;if(to.isBefore(from))to=from;}else{to=result;}});
+    if(result!=null&&mounted)setState((){if(start){from=result;if(to.isBefore(from))to=from;}else{to=result;}});
   }
   Future<void> send()async{
+    if(busy)return;
     if(reason.text.trim().length<8){_UI.toast(context,'Alasan minimal 8 karakter.');return;}
     if(to.isBefore(from)){_UI.toast(context,'Tanggal selesai tidak boleh mendahului tanggal mulai.');return;}
     setState(()=>busy=true);
@@ -319,6 +414,11 @@ class _RequestsState extends State<_Requests>{String filter='Semua';int version=
           _UI.chip(_UI.statusText(r['status'].toString()),fg:_UI.statusColor(r['status'].toString()),bg:_UI.statusColor(r['status'].toString()).withValues(alpha:.10))]),
           const SizedBox(height:8),_UI.text('${r['start_date']} s.d. ${r['end_date']}',size:12,color:_C.grey),
           const SizedBox(height:8),_UI.text(r['reason'].toString(),size:12),
+          if((r['latest_note']??'').toString().trim().isNotEmpty)...[
+            const SizedBox(height:8),
+            Container(width:double.infinity,padding:const EdgeInsets.all(10),decoration:BoxDecoration(color:_C.canvas,borderRadius:BorderRadius.circular(10),border:Border.all(color:_C.line)),
+              child:_UI.text('Catatan reviewer: ${r['latest_note']}',size:11,color:_C.navy)),
+          ],
         ])))),
       const SizedBox(height:14),_UI.bigButton('Buat pengajuan baru',widget.onCreate,icon:Icons.add_rounded),
       TextButton(onPressed:()=>setState(()=>version++),child:const Text('Segarkan daftar')),
@@ -350,15 +450,82 @@ class _ScheduleState extends State<_Schedule>{int v=0;
   });
 }
 
+class _ApprovalDecisionDialog extends StatefulWidget {
+  final bool approve;
+  const _ApprovalDecisionDialog({required this.approve});
+
+  @override
+  State<_ApprovalDecisionDialog> createState() =>
+      _ApprovalDecisionDialogState();
+}
+
+class _ApprovalDecisionDialogState extends State<_ApprovalDecisionDialog> {
+  final _noteController = TextEditingController();
+  bool _submitted = false;
+
+  @override
+  void dispose() {
+    _noteController.dispose();
+    super.dispose();
+  }
+
+  void _close(String? result) {
+    if (_submitted) return;
+    _submitted = true;
+    Navigator.of(context).pop(result);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: Text(widget.approve ? 'Setujui pengajuan?' : 'Tolak pengajuan?'),
+        content: TextField(
+          key: const Key('approval_note_field'),
+          controller: _noteController,
+          maxLines: 3,
+          maxLength: 500,
+          decoration: const InputDecoration(
+            labelText: 'Catatan (opsional)',
+            hintText: 'Tambahkan catatan keputusan jika perlu',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => _close(null),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            key: const Key('approval_confirm_button'),
+            style: FilledButton.styleFrom(
+              backgroundColor: widget.approve ? _C.blue : _C.red,
+            ),
+            onPressed: () => _close(_noteController.text.trim()),
+            child: Text(widget.approve ? 'Setujui' : 'Tolak'),
+          ),
+        ],
+      );
+}
+
 class _Approvals extends StatefulWidget{
   final LiveSession session;const _Approvals({required this.session});
   @override State<_Approvals> createState()=>_ApprovalsState();
 }
-class _ApprovalsState extends State<_Approvals>{int v=0;bool busy=false;
+class _ApprovalsState extends State<_Approvals>{int v=0;bool busy=false;bool _dialogOpen=false;
   Future<Map<String,dynamic>> load()=>widget.session.api.call('GET','/api/approvals',token:widget.session.token);
   Future<void> decide(int id,bool approve)async{
+    if(busy||_dialogOpen)return;
+    _dialogOpen=true;
+    String? note;
+    try{
+      note=await showDialog<String>(
+        context:context,
+        builder:(_)=>_ApprovalDecisionDialog(approve:approve),
+      );
+    }finally{
+      _dialogOpen=false;
+    }
+    if(note==null||!mounted)return;
     setState(()=>busy=true);
-    try{await widget.session.api.call('POST','/api/requests/$id/${approve?'approve':'reject'}',token:widget.session.token,body:{'note':''});
+    try{await widget.session.api.call('POST','/api/requests/$id/${approve?'approve':'reject'}',token:widget.session.token,body:{'note':note});
       if(mounted){_UI.toast(context,approve?'Disetujui untuk tahap ini':'Pengajuan ditolak');setState(()=>v++);}}
     catch(e){if(mounted)_UI.toast(context,e.toString());}
     finally{if(mounted)setState(()=>busy=false);}
@@ -379,13 +546,13 @@ class _ApprovalsState extends State<_Approvals>{int v=0;bool busy=false;
 }
 
 class _HrdHome extends StatefulWidget {
-  final LiveSession session;final void Function(Widget) onOpen;
-  const _HrdHome({required this.session,required this.onOpen});
+  final LiveSession session;final void Function(Widget) onOpen;final int revision;
+  const _HrdHome({required this.session,required this.onOpen,this.revision=0});
   @override State<_HrdHome> createState()=>_HrdHomeState();
 }
 class _HrdHomeState extends State<_HrdHome>{int rev=0;
   Future<Map<String,dynamic>> load()=>widget.session.api.call('GET','/api/dashboard',token:widget.session.token);
-  @override Widget build(BuildContext context)=>_Load(get:load,revision:rev,builder:(d){
+  @override Widget build(BuildContext context)=>_Load(get:load,revision:rev+widget.revision,builder:(d){
     final stats=_cast(d['stats']);
     return _Page(title:'Operasional HRD',caption:'Pantau tim, lokasi, dan penjadwalan',children:[
       Container(padding:const EdgeInsets.all(20),decoration:BoxDecoration(color:_C.navy,borderRadius:BorderRadius.circular(18)),
@@ -403,17 +570,29 @@ class _HrdHomeState extends State<_HrdHome>{int rev=0;
   });
 }
 class _Staff extends StatefulWidget{final LiveSession session;const _Staff({required this.session});@override State<_Staff> createState()=>_StaffState();}
-class _StaffState extends State<_Staff>{int v=0;
-  void addUser(){showDialog(context:context,builder:(ctx)=>_NewStaff(session:widget.session,onDone:(){Navigator.pop(ctx);setState(()=>v++);}));}
+class _StaffState extends State<_Staff>{int v=0;bool _dialogOpen=false;
+  Future<void> addUser()async{
+    if(_dialogOpen)return;
+    _dialogOpen=true;
+    try{
+      final added=await showDialog<bool>(context:context,builder:(ctx)=>_NewStaff(session:widget.session,onDone:()=>Navigator.pop(ctx,true)));
+      if(added==true&&mounted)setState(()=>v++);
+    }finally{_dialogOpen=false;}
+  }
+  Future<Map<String,dynamic>> _loadStaff()=>widget.session.api.call('GET','/api/staff',token:widget.session.token);
   @override Widget build(BuildContext context)=>Scaffold(backgroundColor:_C.canvas,appBar:AppBar(title:const Text('Data karyawan'),backgroundColor:_C.canvas),
-    body:_Load(revision:v,get:()=>widget.session.api.call('GET','/api/staff',token:widget.session.token),builder:(d){
+    body:_Load(revision:v,get:_loadStaff,builder:(d){
       final rows=_rows(d['staff']);return _Page(title:'Tim aktif',caption:'Akun dan pembagian peran',children:[
         _UI.bigButton('Tambah karyawan',addUser,icon:Icons.person_add_alt_1_outlined),const SizedBox(height:15),
-        ...rows.map((r)=>Padding(padding:const EdgeInsets.only(bottom:10),child:_UI.panel(Row(children:[
-          CircleAvatar(backgroundColor:const Color(0xFFE8EFFF),child:_UI.text(r['name'].toString().substring(0,1),color:_C.blue)),
-          const SizedBox(width:12),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-            _UI.text(r['name'].toString(),weight:FontWeight.w700),
-            _UI.text('${r['employee_id']} · ${_roleName(r['role'].toString())}',size:11,color:_C.grey)]))])))),
+        ...rows.map((r){
+          final displayName=r['name'].toString().trim();
+          final initial=displayName.isEmpty?'?':displayName[0].toUpperCase();
+          return Padding(padding:const EdgeInsets.only(bottom:10),child:_UI.panel(Row(children:[
+            CircleAvatar(backgroundColor:const Color(0xFFE8EFFF),child:_UI.text(initial,color:_C.blue)),
+            const SizedBox(width:12),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              _UI.text(displayName.isEmpty?'-':displayName,weight:FontWeight.w700),
+              _UI.text('${r['employee_id']} · ${_roleName(r['role'].toString())}',size:11,color:_C.grey)]))])));
+        }),
       ]); }));
 }
 class _NewStaff extends StatefulWidget{
@@ -423,8 +602,29 @@ class _NewStaff extends StatefulWidget{
 class _NewStaffState extends State<_NewStaff>{
   final id=TextEditingController(),name=TextEditingController(),email=TextEditingController(),pass=TextEditingController();
   String role='karyawan';int dept=1;bool busy=false;
+  List<Map<String,dynamic>> departments=const [
+    {'id':1,'name':'Quality Control'},{'id':2,'name':'Production'},
+    {'id':3,'name':'Finance'},{'id':4,'name':'Human Resources'},
+  ];
+  @override
+  void initState(){
+    super.initState();
+    _loadDepartments();
+  }
+  Future<void> _loadDepartments()async{
+    try{
+      final d=await widget.session.api.call('GET','/api/departments',token:widget.session.token);
+      final list=_rows(d['departments']);
+      if(mounted&&list.isNotEmpty){
+        setState((){
+          departments=list;
+          if(!departments.any((item)=>item['id']==dept))dept=departments.first['id'] as int;
+        });
+      }
+    }catch(_){}
+  }
   @override void dispose(){id.dispose();name.dispose();email.dispose();pass.dispose();super.dispose();}
-  Future<void> save()async{setState(()=>busy=true);try{
+  Future<void> save()async{if(busy)return;setState(()=>busy=true);try{
     await widget.session.api.call('POST','/api/staff',token:widget.session.token,body:{'employee_id':id.text,
       'name':name.text,'email':email.text,'password':pass.text,'role':role,'department_id':dept});
     if(mounted)widget.onDone();
@@ -435,9 +635,8 @@ class _NewStaffState extends State<_NewStaff>{
         TextField(controller:pair.$1,obscureText:identical(pair.$1,pass),decoration:InputDecoration(labelText:pair.$2)),const SizedBox(height:9)],
       DropdownButtonFormField<String>(initialValue:role,items:['karyawan','manajer','kepala_departemen','hrd']
         .map((r)=>DropdownMenuItem(value:r,child:Text(_roleName(r)))).toList(),onChanged:(r)=>setState(()=>role=r??role)),
-      const SizedBox(height:10),DropdownButtonFormField<int>(initialValue:dept,items:const [
-        DropdownMenuItem(value:1,child:Text('Quality Control')),DropdownMenuItem(value:2,child:Text('Production')),
-        DropdownMenuItem(value:3,child:Text('Finance')),DropdownMenuItem(value:4,child:Text('Human Resources'))],
+      const SizedBox(height:10),DropdownButtonFormField<int>(initialValue:dept,items:departments
+        .map((d)=>DropdownMenuItem(value:d['id'] as int,child:Text(d['name'].toString()))).toList(),
         onChanged:(v)=>setState(()=>dept=v??dept)),
     ]))),actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Batal')),
       FilledButton(onPressed:busy?null:save,child:const Text('Simpan'))]);
@@ -448,11 +647,20 @@ class _OfficeAdminState extends State<_OfficeAdmin>{
   bool ready=false,busy=false;
   @override void dispose(){name.dispose();lat.dispose();lon.dispose();radius.dispose();super.dispose();}
   Future<Map<String,dynamic>> load()async{final d=await widget.session.api.call('GET','/api/office',token:widget.session.token);
-    if(!ready){final x=_cast(d['office']);name.text=x['name'].toString();lat.text=x['latitude'].toString();
+    if(!ready&&mounted){final x=_cast(d['office']);name.text=x['name'].toString();lat.text=x['latitude'].toString();
       lon.text=x['longitude'].toString();radius.text=x['radius_m'].toString();ready=true;}return d;}
-  Future<void> save()async{setState(()=>busy=true);
+  Future<void> save()async{
+    if(busy)return;
+    final parsedLat=double.tryParse(lat.text.trim());
+    final parsedLon=double.tryParse(lon.text.trim());
+    final parsedRadius=double.tryParse(radius.text.trim());
+    if(parsedLat==null||parsedLon==null||parsedRadius==null){
+      _UI.toast(context,'Latitude, Longitude, dan Radius harus berupa angka yang valid.');
+      return;
+    }
+    setState(()=>busy=true);
     try{await widget.session.api.call('PATCH','/api/office',token:widget.session.token,body:{
-      'name':name.text,'latitude':double.parse(lat.text),'longitude':double.parse(lon.text),'radius_m':double.parse(radius.text)});
+      'name':name.text.trim(),'latitude':parsedLat,'longitude':parsedLon,'radius_m':parsedRadius});
       if(mounted)_UI.toast(context,'Zona kantor disimpan di database.');
     }catch(e){if(mounted)_UI.toast(context,e.toString());}finally{if(mounted)setState(()=>busy=false);}}
   @override Widget build(BuildContext context)=>Scaffold(backgroundColor:_C.canvas,appBar:AppBar(title:const Text('Zona Geofencing'),backgroundColor:_C.canvas),
@@ -467,7 +675,7 @@ class _ShiftAdminState extends State<_ShiftAdmin>{
   int? selectedUser;int selectedShift=1;DateTime day=DateTime.now();bool busy=false;
   Future<Map<String,dynamic>> load()async{final a=await widget.session.api.call('GET','/api/staff',token:widget.session.token);
     final b=await widget.session.api.call('GET','/api/shifts',token:widget.session.token);return {'staff':a['staff'],'shifts':b['shifts']};}
-  Future<void> save()async{if(selectedUser==null)return;setState(()=>busy=true);try{
+  Future<void> save()async{if(busy||selectedUser==null)return;setState(()=>busy=true);try{
     final date='${day.year}-${day.month.toString().padLeft(2,'0')}-${day.day.toString().padLeft(2,'0')}';
     await widget.session.api.call('POST','/api/schedules/assign',token:widget.session.token,body:{'user_id':selectedUser,'shift_id':selectedShift,'work_date':date});
     if(mounted)_UI.toast(context,'Jadwal tersimpan di database');
@@ -481,7 +689,7 @@ class _ShiftAdminState extends State<_ShiftAdmin>{
           decoration:const InputDecoration(labelText:'Shift'),items:shifts.map((s)=>DropdownMenuItem(value:s['id'] as int,
             child:Text('${s['name']} (${s['start_time']}–${s['end_time']})'))).toList(),onChanged:(v)=>setState(()=>selectedShift=v??1)),
           const SizedBox(height:13),_DateRow(date:day,onTap:()async{final d=await showDatePicker(context:context,initialDate:day,
-            firstDate:DateTime(2024),lastDate:DateTime(2035));if(d!=null)setState(()=>day=d);}),
+            firstDate:DateTime(2024),lastDate:DateTime(2035));if(d!=null&&mounted)setState(()=>day=d);}),
           const SizedBox(height:18),_UI.bigButton(busy?'Menyimpan...':'Tetapkan shift',busy||selectedUser==null?null:save)])),
       ]); }));
 }
@@ -496,6 +704,93 @@ class _Audit extends StatelessWidget {final LiveSession session;const _Audit({re
               _UI.text('${r['entity']} • ${r['created_at']}',size:10,color:_C.grey)]))])))),
       ]); }));
 }
+class _PasswordChangeSheet extends StatefulWidget {
+  final LiveSession session;
+  final VoidCallback onSuccess;
+  const _PasswordChangeSheet({required this.session, required this.onSuccess});
+
+  @override
+  State<_PasswordChangeSheet> createState() => _PasswordChangeSheetState();
+}
+
+class _PasswordChangeSheetState extends State<_PasswordChangeSheet> {
+  final _currentPassword = TextEditingController();
+  final _newPassword = TextEditingController();
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _currentPassword.dispose();
+    _newPassword.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_saving) return;
+    if (_currentPassword.text.isEmpty || _newPassword.text.length < 10) {
+      _UI.toast(context, 'Isi password lama dan password baru minimal 10 karakter.');
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      await widget.session.api.call(
+        'POST',
+        '/api/me/password',
+        token: widget.session.token,
+        body: {
+          'current_password': _currentPassword.text,
+          'new_password': _newPassword.text,
+        },
+      );
+      if (mounted) {
+        Navigator.of(context).pop();
+        widget.onSuccess();
+      }
+    } catch (error) {
+      if (mounted) _UI.toast(context, error.toString());
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            key: const Key('live_current_password'),
+            controller: _currentPassword,
+            obscureText: true,
+            decoration: const InputDecoration(
+              labelText: 'Kata sandi saat ini',
+              prefixIcon: Icon(Icons.lock_outline),
+            ),
+          ),
+          const SizedBox(height: 13),
+          TextField(
+            key: const Key('live_new_password'),
+            controller: _newPassword,
+            obscureText: true,
+            decoration: const InputDecoration(
+              labelText: 'Kata sandi baru (minimal 10 karakter)',
+              prefixIcon: Icon(Icons.shield_outlined),
+            ),
+          ),
+          const SizedBox(height: 16),
+          _UI.bigButton(
+            _saving ? 'Menyimpan...' : 'Simpan kata sandi',
+            _saving ? null : _submit,
+            icon: Icons.check_circle_outline,
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'Setelah diganti, sesi di perangkat lain dinonaktifkan. Jangan bagikan kata sandi.',
+            style: TextStyle(color: _C.grey, fontSize: 12),
+          ),
+        ],
+      );
+}
+
 class _Profile extends StatefulWidget {
   final LiveSession session;
   final VoidCallback onLogout;
@@ -596,78 +891,22 @@ class _ProfileState extends State<_Profile> {
     ]);
   }
 
+  bool _passwordSheetOpen = false;
+
   Future<void> _showPasswordChange() async {
-    final currentPassword = TextEditingController();
-    final newPassword = TextEditingController();
-    bool saving = false;
+    if (_passwordSheetOpen) return;
+    _passwordSheetOpen = true;
     try {
       await showProfileSheet(context, title: 'Ubah kata sandi', children: [
-        StatefulBuilder(
-          builder: (sheetContext, updateSheet) => Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                key: const Key('live_current_password'),
-                controller: currentPassword,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Kata sandi saat ini',
-                  prefixIcon: Icon(Icons.lock_outline),
-                ),
-              ),
-              const SizedBox(height: 13),
-              TextField(
-                key: const Key('live_new_password'),
-                controller: newPassword,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Kata sandi baru (minimal 10 karakter)',
-                  prefixIcon: Icon(Icons.shield_outlined),
-                ),
-              ),
-              const SizedBox(height: 16),
-              _UI.bigButton(
-                saving ? 'Menyimpan...' : 'Simpan kata sandi',
-                saving ? null : () async {
-                  if (currentPassword.text.isEmpty || newPassword.text.length < 10) {
-                    _UI.toast(sheetContext, 'Isi password lama dan password baru minimal 10 karakter.');
-                    return;
-                  }
-                  updateSheet(() => saving = true);
-                  try {
-                    await widget.session.api.call(
-                      'POST',
-                      '/api/me/password',
-                      token: widget.session.token,
-                      body: {
-                        'current_password': currentPassword.text,
-                        'new_password': newPassword.text,
-                      },
-                    );
-                    if (sheetContext.mounted) {
-                      Navigator.of(sheetContext).pop();
-                    }
-                    if (mounted) _UI.toast(context, 'Kata sandi berhasil diganti.');
-                  } catch (error) {
-                    if (sheetContext.mounted) _UI.toast(sheetContext, error.toString());
-                  } finally {
-                    if (sheetContext.mounted) updateSheet(() => saving = false);
-                  }
-                },
-                icon: Icons.check_circle_outline,
-              ),
-              const SizedBox(height: 10),
-              const Text(
-                'Setelah diganti, sesi di perangkat lain dinonaktifkan. Jangan bagikan kata sandi.',
-                style: TextStyle(color: _C.grey, fontSize: 12),
-              ),
-            ],
-          ),
+        _PasswordChangeSheet(
+          session: widget.session,
+          onSuccess: () {
+            if (mounted) _UI.toast(context, 'Kata sandi berhasil diganti.');
+          },
         ),
       ]);
     } finally {
-      currentPassword.dispose();
-      newPassword.dispose();
+      _passwordSheetOpen = false;
     }
   }
 

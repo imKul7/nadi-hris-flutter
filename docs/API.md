@@ -7,7 +7,9 @@ Base URL local: `http://localhost:3000`. Endpoint mengembalikan JSON dan `Cache-
 | Method | Path | Hak akses | Body |
 |---|---|---|---|
 | POST | `/api/login` | Publik | `{ "email": "raka@nadi.test", "password": "..." }` |
+| POST | `/api/auth/firebase` | Publik | `{ "id_token": "<Firebase ID Token>" }` (verifikasi Admin SDK & pemetaan email HRIS aktif) |
 | GET | `/api/me` | Login | – |
+| POST | `/api/me/fcm-token` | Login (Firebase) | `{ "token": "<FCM device token>" }` |
 | PATCH | `/api/me/avatar` | Login | `{ "avatar_data": "data:image/png;base64,..." }` atau `{ "avatar_data": null }` untuk menghapus foto |
 | POST | `/api/me/password` | Login | `{ "current_password": "...", "new_password": "..." }` minimal 10 karakter |
 | POST | `/api/logout` | Login | – |
@@ -56,6 +58,7 @@ Tahap: `menunggu_manajer` → `menunggu_kepala` → `disetujui`. Manajer pemohon
 
 | Method | Endpoint | Keterangan |
 |---|---|---|
+| GET | `/api/departments` | Daftar departemen dari database |
 | GET/POST | `/api/staff` | Daftar staf (role tertentu) / tambah staf (HRD) |
 | GET | `/api/dashboard` | Statistik ringkas disesuaikan role |
 | GET | `/api/audit` | Log aktivitas (HRD) |
@@ -65,6 +68,6 @@ Kesalahan memakai JSON `{ "error": "pesan" }` dan kode HTTP 400/401/403/404/409/
 
 ## Database
 
-Dikelola oleh `server/src/database.mjs` menggunakan SQLite: `departments`, `users`, `sessions`, `office_locations`, `shifts`, `schedules`, `attendance`, `requests`, `request_approvals`, `audit_logs`.
+Dikelola oleh `server/src/database.mjs` dengan **dual driver** (`NADI_DB_DRIVER=sqlite` default untuk pengujian otomatis, atau `NADI_DB_DRIVER=mysql` untuk MySQL 8 / Laragon): `departments`, `users` (termasuk `avatar_data` dan `firebase_uid`), `sessions`, `fcm_tokens`, `office_locations`, `shifts`, `schedules`, `attendance`, `requests`, `request_approvals`, `audit_logs`. Endpoint `GET /health` melaporkan `storage: "sqlite"` atau `storage: "mysql"` sesuai driver aktif.
 
-Tidak ada cloud backend atau biaya Google Maps. Data tersimpan di `server/data/nadi.sqlite`, diabaikan Git. Jangan mengunggah database ke repository publik.
+Tidak ada cloud backend atau biaya Google Maps. Data SQLite tersimpan di `server/data/nadi.sqlite` (diabaikan Git). Jangan mengunggah database atau `.env` ke repository publik.
