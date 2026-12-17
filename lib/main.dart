@@ -324,6 +324,26 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
+  Future<void> _checkServer() async {
+    if (submitting) return;
+    setState(() => submitting = true);
+    try {
+      final result = await NadiApi().call('GET', '/health').timeout(const Duration(seconds: 6),
+        onTimeout: () => throw ApiException('Waktu koneksi habis. Periksa server dan jaringan.', 0));
+      if (!mounted) return;
+      final ok = result['status'] == 'ok' && result['service'] == 'NADI HRIS API';
+      UI.notice(context, ok
+        ? "NADI terhubung · ${result['storage']} · ${NadiFirebase.enabled ? 'Firebase' : 'Akun HRIS'}"
+        : 'Alamat ini tidak menunjuk ke API NADI.');
+    } catch (_) {
+      if (mounted) {
+        UI.notice(context, 'Server ${NadiApi.defaultUrl} belum terjangkau. Cek terminal server.');
+      }
+    } finally {
+      if (mounted) setState(() => submitting = false);
+    }
+  }
+
   Future<void> _handleLogin() async {
     if (submitting) {
       return;
@@ -831,13 +851,23 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
               ),
             ],
+            if (serverMode)
+              Center(child: TextButton.icon(
+                onPressed: submitting ? null : _checkServer,
+                icon: const Icon(Icons.network_check, size: 18),
+                label: const Text('Cek koneksi server'),
+              )),
             const SizedBox(height: 22),
             Center(
               child: Text(
                 serverMode
                     ? (NadiFirebase.enabled
                         ? 'Firebase Auth aktif · role ditentukan oleh HRIS.'
-                        : 'Server lokal memakai akun HRIS. Aktifkan Firebase untuk login Google.')
+                        : const bool.fromEnvironment('NADI_LAPTOP')
+                        ? 'Demo laptop · SQLite lokal · Akun HRIS'
+                        : (const bool.fromEnvironment('NADI_CLASSROOM')
+                            ? 'Demo kelas · SQLite via USB · Akun HRIS'
+                            : 'Server lokal memakai akun HRIS. Aktifkan Firebase untuk login Google.'))
                     : 'Mode ini khusus pratinjau visual tanpa backend.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(

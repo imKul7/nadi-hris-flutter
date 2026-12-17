@@ -183,7 +183,19 @@ const queryUser = (db) => async (id) =>
     [id],
   );
 
-export function makeHandler(db, { firebase = firebaseBridge } = {}) {
+// Generate a point along a meridian toward the equator, even near a pole.
+function demoFix(scenario, loc) {
+  if (!['inside', 'outside', 'inaccurate'].includes(scenario)) throw err(422, 'Skenario tidak dikenal');
+  const meters = scenario === 'outside' ? loc.radius_m + 100 : 10;
+  const offset = meters / 6371000 * 180 / Math.PI;
+  return {
+    latitude: loc.latitude + (loc.latitude > 0 ? -offset : offset),
+    longitude: loc.longitude,
+    accuracy_m: scenario === 'inaccurate' ? 150 : 5,
+  };
+}
+
+export function makeHandler(db, { firebase = firebaseBridge, laptopDemo = false } = {}) {
   const getUser = queryUser(db);
 
   async function notifyUser(userId, title, body) {
@@ -429,10 +441,25 @@ export function makeHandler(db, { firebase = firebaseBridge } = {}) {
         return reply(res, 200, { attendance: rows }, origin);
       }
 
-      if ((path === '/api/attendance/check-in' || path === '/api/attendance/check-out') && method === 'POST') {
-        const b = await bodyJson(req);
+      if (laptopDemo && path === '/api/attendance/simulation' && method === 'POST') {
+        const { scenario } = await bodyJson(req);
         const loc = await office(db);
+        const fix = demoFix(scenario, loc);
+        const result = assessGeofence(fix.latitude, fix.longitude, fix.accuracy_m, loc);
+        return reply(res, 200, { scenario, office: loc, accuracy_m: fix.accuracy_m, ...result }, origin);
+      }
+
+      if ((path === '/api/attendance/check-in' || path === '/api/attendance/check-out') && method === 'POST') {
+        const payload = await bodyJson(req);
+        const simulated = Object.hasOwn(payload, 'scenario');
+        if (simulated && !laptopDemo) throw err(403, 'Simulasi hanya tersedia di demo laptop');
+        const loc = await office(db);
+        if (simulated && payload.office_version !== loc.updated_at) {
+          throw err(409, 'Zona kantor berubah. Jalankan simulasi kembali.');
+        }
+        const b = simulated ? demoFix(payload.scenario, loc) : payload;
         const result = assessGeofence(b.latitude, b.longitude, b.accuracy_m, loc);
+        if (simulated) result.scenario = payload.scenario;
         if (!result.allowed) throw err(422, result.reason + ` (perkiraan jarak ${result.distance_m} m)`);
         const today = jakartaDate();
         const current = await db.get('SELECT * FROM attendance WHERE user_id=? AND work_date=?', [
@@ -442,18 +469,19 @@ export function makeHandler(db, { firebase = firebaseBridge } = {}) {
         if (path.endsWith('check-in')) {
           if (current) throw err(409, 'Sudah check-in hari ini');
           const r = await db.run(
-            'INSERT INTO attendance(user_id,work_date,check_in_at,check_in_lat,check_in_lon,check_in_accuracy) VALUES(?,?,?,?,?,?)',
+            `INSERT INTO attendance(user_id,work_date,check_in_at,check_in_lat,check_in_lon,check_in_accuracy${simulated ? ',check_in_demo' : ''})
+             VALUES(?,?,?,?,?,?${simulated ? ',1' : ''})`,
             [u.id, today, now(), b.latitude, b.longitude, b.accuracy_m],
           );
-          await audit(db, u.id, 'check_in', 'attendance', r.lastInsertRowid, result);
+          await audit(db, u.id, simulated ? 'check_in_simulasi' : 'check_in', 'attendance', r.lastInsertRowid, result);
         } else {
           if (!current) throw err(409, 'Belum melakukan check-in hari ini');
           if (current.check_out_at) throw err(409, 'Sudah check-out hari ini');
           await db.run(
-            'UPDATE attendance SET check_out_at=?,check_out_lat=?,check_out_lon=?,check_out_accuracy=? WHERE id=?',
+            `UPDATE attendance SET check_out_at=?,check_out_lat=?,check_out_lon=?,check_out_accuracy=?${simulated ? ',check_out_demo=1' : ''} WHERE id=?`,
             [now(), b.latitude, b.longitude, b.accuracy_m, current.id],
           );
-          await audit(db, u.id, 'check_out', 'attendance', current.id, result);
+          await audit(db, u.id, simulated ? 'check_out_simulasi' : 'check_out', 'attendance', current.id, result);
         }
         const saved = await db.get('SELECT * FROM attendance WHERE user_id=? AND work_date=?', [u.id, today]);
         return reply(res, 200, { attendance: saved, geofence: result }, origin);
@@ -563,6 +591,63 @@ export function makeHandler(db, { firebase = firebaseBridge } = {}) {
           ],
         );
         return reply(res, 200, { schedules: rows }, origin);
+      }
+
+      // Only these two reference tables are editable. Never rewrite assigned shifts.
+      const master = path.match(/^\/api\/(departments|shifts)(?:\/(\d+))?$/);
+      if (master && ((!master[2] && method === 'POST') || (master[2] && method === 'PATCH'))) {
+        requireRole(u, ['hrd']);
+        const shift = master[1] === 'shifts';
+        const table = shift ? 'shifts' : 'departments';
+        const id = master[2] ? Number(master[2]) : null;
+        const b = await bodyJson(req);
+        if (!validateStr(b.name, 2, 80)) throw err(422, 'Nama harus 2–80 karakter');
+        const name = b.name.trim().replace(/\s+/g, ' ');
+        const clock = v => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+        if (shift && (!clock(b.start_time) || !clock(b.end_time) || b.start_time === b.end_time)) {
+          throw err(422, 'Jam mulai dan selesai harus berbeda, gunakan HH:mm');
+        }
+        try {
+          const item = await db.transaction(async tx => {
+            if (id !== null) {
+              if (!await tx.get(`SELECT id FROM ${table} WHERE id=?`, [id])) throw err(404, 'Data tidak ditemukan');
+              if (shift && await tx.get('SELECT id FROM schedules WHERE shift_id=? LIMIT 1', [id])) {
+                throw err(409, 'Shift sudah dipakai dalam jadwal. Tambahkan shift baru agar riwayat tetap utuh.');
+              }
+            }
+            const duplicate = await tx.get(`SELECT id FROM ${table} WHERE LOWER(name)=LOWER(?)`, [name]);
+            if (duplicate && duplicate.id !== id) throw err(409, 'Nama sudah digunakan');
+            const values = shift ? [name, b.start_time, b.end_time] : [name];
+            let key = id;
+            if (id === null) {
+              const row = await tx.run(shift ? 'INSERT INTO shifts(name,start_time,end_time) VALUES(?,?,?)'
+                : 'INSERT INTO departments(name) VALUES(?)', values);
+              key = row.lastInsertRowid;
+            } else {
+              await tx.run(shift ? 'UPDATE shifts SET name=?, start_time=?, end_time=? WHERE id=?'
+                : 'UPDATE departments SET name=? WHERE id=?', [...values, id]);
+            }
+            const entity = shift ? 'shift' : 'department';
+            await audit(tx, u.id, (id === null ? 'create_' : 'update_') + entity, entity, key);
+            return tx.get(`SELECT * FROM ${table} WHERE id=?`, [key]);
+          });
+          return reply(res, id === null ? 201 : 200, { item }, origin);
+        } catch (e) {
+          if (db.isUniqueError(e)) throw err(409, 'Nama sudah digunakan');
+          throw e;
+        }
+      }
+
+      if (path === '/api/hrd/attendance' && method === 'GET') {
+        requireRole(u, ['hrd']);
+        const date = urlObj.searchParams.get('date') ?? jakartaDate();
+        if (!validDate(date)) throw err(422, 'Tanggal tidak valid');
+        const attendance = await db.all(
+          `SELECT u.name,u.employee_id,a.work_date,a.check_in_at,a.check_out_at,a.check_in_accuracy
+           ${laptopDemo ? ',a.check_in_demo,a.check_out_demo' : ''}
+           FROM attendance a JOIN users u ON u.id=a.user_id
+           WHERE a.work_date=? ORDER BY a.check_in_at DESC`, [date]);
+        return reply(res, 200, { date, attendance }, origin);
       }
 
       if (path === '/api/departments' && method === 'GET') {
@@ -700,7 +785,7 @@ export function makeHandler(db, { firebase = firebaseBridge } = {}) {
       if (path === '/api/audit' && method === 'GET') {
         requireRole(u, ['hrd']);
         const logs = await db.all(
-          'SELECT id,actor_id,action,entity,entity_id,created_at FROM audit_logs ORDER BY id DESC LIMIT 200',
+          'SELECT a.id,a.actor_id,u.name AS actor_name,a.action,a.entity,a.entity_id,a.created_at FROM audit_logs a LEFT JOIN users u ON u.id=a.actor_id ORDER BY a.id DESC LIMIT 200',
         );
         return reply(res, 200, { logs }, origin);
       }
@@ -720,14 +805,26 @@ export async function start({
   driver = undefined,
   mysql = undefined,
   firebase = firebaseBridge,
+  laptopDemo = false,
 } = {}) {
   if (isProd && process.env.NADI_DEMO_SEED === '1') {
     throw new Error('Demo seeding dilarang pada production');
   }
-  const db = await createDb({ driver, file: dbFile, mysql });
-  if (!isProd && process.env.NADI_DEMO_SEED !== '0') await seedDemo(db);
-  const server = http.createServer(makeHandler(db, { firebase }));
   const host = process.env.NADI_HOST || '127.0.0.1';
+  if (laptopDemo && (isProd || host !== '127.0.0.1' || driver !== 'sqlite')) {
+    throw new Error('Demo laptop memerlukan SQLite lokal dalam mode pengembangan');
+  }
+  const db = await createDb({ driver, file: dbFile, mysql });
+  if (laptopDemo) {
+    const columns = await db.all('PRAGMA table_info(attendance)');
+    for (const column of ['check_in_demo', 'check_out_demo']) {
+      if (!columns.some(c => c.name === column)) {
+        await db.run(`ALTER TABLE attendance ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+      }
+    }
+  }
+  if (!isProd && process.env.NADI_DEMO_SEED !== '0') await seedDemo(db);
+  const server = http.createServer(makeHandler(db, { firebase, laptopDemo }));
   return new Promise((resolveStart) =>
     server.listen(port, host, () =>
       resolveStart({ server, db, host, port: server.address().port, driver: db.driver }),

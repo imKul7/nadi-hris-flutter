@@ -1,0 +1,60 @@
+name: NADI Laptop
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/laptop-demo.yml'
+      - 'scripts/demo-laptop.mjs'
+      - 'lib/**'
+      - 'server/src/**'
+      - 'web/**'
+      - 'MULAI.bat'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  laptop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.0'
+          channel: stable
+          cache: true
+      - run: flutter test --dart-define=NADI_LAPTOP=true test/gps_demo_test.dart
+      - name: Build Flutter Web locally served assets
+        run: flutter build web --no-web-resources-cdn --dart-define=NADI_API_URL=http://127.0.0.1:3311 --dart-define=NADI_LAPTOP=true
+      - name: Prepare portable folder
+        run: |
+          mkdir -p laptop/{build,server/src,scripts}
+          cp -r build/web laptop/build/
+          cp server/src/{server,database,firebase_bridge}.mjs laptop/server/src/
+          cp scripts/demo-laptop.mjs laptop/scripts/
+          cp MULAI.bat laptop/
+      - name: Test packaged app with Chrome
+        run: |
+          cd laptop
+          node scripts/demo-laptop.mjs --no-open &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:8311/ >/dev/null
+          curl -fsS http://127.0.0.1:3311/health
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund puppeteer-core@24
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" node ../scripts/smoke-laptop.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NADI-HRIS-Laptop
+          path: |
+            laptop/build/web/
+            laptop/server/src/
+            laptop/scripts/
+            laptop/MULAI.bat
+          retention-days: 14
+          if-no-files-found: error
